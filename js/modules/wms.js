@@ -47,7 +47,6 @@ export async function renderWMS(container) {
   };
 
   container.innerHTML = `
-    <!-- WMS Location Command Bar -->
     <div class="card p-3.5 mb-4 flex flex-wrap items-end justify-between gap-3 bg-gradient-to-r from-slate-900 to-blue-950 text-white border-slate-800">
       <div class="flex flex-wrap items-end gap-2.5">
         <div>
@@ -81,10 +80,8 @@ export async function renderWMS(container) {
       </div>
     </div>
 
-    <!-- KPI Strip -->
     <div id="wms-kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4"></div>
 
-    <!-- WMS Sub-Menu Tabs with Unread Badges -->
     <div class="card p-2 mb-4 flex flex-wrap justify-between items-center gap-2">
       <div id="wms-tabs" class="flex gap-1.5 overflow-x-auto"></div>
       <div class="flex gap-1.5 items-center">
@@ -93,7 +90,6 @@ export async function renderWMS(container) {
       </div>
     </div>
 
-    <!-- Active Tab Panel -->
     <div id="wms-panel"></div>
   `;
 
@@ -184,9 +180,9 @@ export async function renderWMS(container) {
     const q = searchQ.trim().toLowerCase();
 
     document.getElementById('wms-btn-mark-seen').onclick = async () => {
-      WMSEngine.markSeen(wh.id);
+      await WMSEngine.markSeen(wh.id);
       await window.ERP?.refreshWmsBadges?.();
-      Utils.toast(`Marked updates in ${wh.name} as seen!`);
+      Utils.toast(`Marked current items in ${wh.name} as seen!`);
       refresh();
     };
     document.getElementById('wms-btn-direct-in').onclick = () => openDirectModal('IN', wh, products, whBins);
@@ -194,7 +190,6 @@ export async function renderWMS(container) {
     document.getElementById('wms-btn-move').onclick = () => openMoveModal(wh, products, whBins);
     document.getElementById('wms-btn-print-day').onclick = () => WMSEngine.printDailySheet({ date: selectedDate, warehouseName: wh.name, logs: dayLogs, settings });
 
-    // ==================== TAB 1: INBOUND (PO RECEIVE & PUT-AWAY) ====================
     if (activeTab === 'inbound') {
       const list = pendingPOs.filter(po => !q || `${po.poNo} ${po.supplierName}`.toLowerCase().includes(q)).slice().reverse();
       panel.innerHTML = `
@@ -234,10 +229,7 @@ export async function renderWMS(container) {
       panel.querySelectorAll('[data-wms-rec]').forEach(btn => {
         btn.onclick = () => openReceivePOModal(purchases.find(x => x.id === btn.dataset.wmsRec), wh, products, whBins);
       });
-    }
-
-    // ==================== TAB 2: OUTBOUND (SO / PICKLIST & DISPATCH) ====================
-    else if (activeTab === 'outbound') {
+    } else if (activeTab === 'outbound') {
       const findPickForSale = (s) => picklists.find(pk => pk.refSaleId === s.id || pk.refInvoiceNo === s.invoiceNo);
       const list = pendingSOs.filter(s => {
         const pk = findPickForSale(s);
@@ -289,12 +281,10 @@ export async function renderWMS(container) {
         btn.onclick = () => StockControl.printPicklist(picklists.find(x => x.id === btn.dataset.wmsPrpk), settings);
       });
       panel.querySelectorAll('[data-wms-disp]').forEach(btn => {
-        btn.onclick = () => openDispatchSOModal(sales.find(x => x.id === btn.dataset.wmsDisp), findPickForSale(sales.find(x => x.id === btn.dataset.wmsDisp)), wh, products, whBins);
+        const sObj = sales.find(x => x.id === btn.dataset.wmsDisp);
+        btn.onclick = () => openDispatchSOModal(sObj, findPickForSale(sObj), wh, products, whBins);
       });
-    }
-
-    // ==================== TAB 3: SUB-LOCATIONS / ZONES / SHELVES / BINS ====================
-    else if (activeTab === 'bins') {
+    } else if (activeTab === 'bins') {
       const list = whBins.filter(b => !q || `${b.code} ${b.zone} ${b.rack} ${b.shelf} ${b.bin} ${b.note}`.toLowerCase().includes(q));
       const qtyByBin = {};
       const skuCountByBin = {};
@@ -380,10 +370,7 @@ export async function renderWMS(container) {
             </div>
           </div>`, 'md');
       });
-    }
-
-    // ==================== TAB 4: BIN STOCK LOCATOR ====================
-    else if (activeTab === 'locator') {
+    } else if (activeTab === 'locator') {
       const list = products.filter(p => {
         const oh = Number(p.stock?.[wh.id] || 0);
         if (oh <= 0 && !q) return false;
@@ -438,10 +425,7 @@ export async function renderWMS(container) {
       tbody.querySelectorAll('[data-loc-mv]').forEach(btn => {
         btn.onclick = () => openMoveModal(wh, products, whBins, btn.dataset.locMv);
       });
-    }
-
-    // ==================== TAB 5: DAILY IN / OUT LOG ====================
-    else if (activeTab === 'daily') {
+    } else if (activeTab === 'daily') {
       const filtered = whLogs.filter(l => {
         if (selectedDate && l.date !== selectedDate) return false;
         if (logTypeFilter && l.type !== logTypeFilter) return false;
@@ -512,7 +496,6 @@ export async function renderWMS(container) {
     Utils.enableTableSort?.(panel);
   };
 
-  // ==================== MODALS ====================
   const openBinModal = (existing, wh) => {
     const b = existing || { zone: 'Z1', rack: 'R01', shelf: 'S01', bin: 'B01', code: '', capacity: 0, note: '' };
     Utils.openModal(existing ? `Edit Bin — ${b.code}` : `Add Shelf / Bin in ${wh.name}`, `
