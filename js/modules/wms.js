@@ -1,6 +1,7 @@
 import { DB } from '../core/db.js';
 import { BranchGuard } from '../core/branch-guard.js';
 import { WMSEngine } from '../core/wms-engine.js';
+import { StockControl } from '../core/stock-control.js';
 import { Utils } from '../core/utils.js';
 import { ExcelTool } from '../core/excel.js';
 import { Scanner } from '../core/scanner.js';
@@ -33,11 +34,17 @@ export async function renderWMS(container) {
   }
 
   let activeWhId = BranchGuard.getDefaultWarehouseId(allWarehouses) || warehouses[0].id;
-  let activeTab = 'inbound'; // 'inbound' | 'outbound' | 'bins' | 'locator' | 'daily'
+  let activeTab = window.ERP_WMS_STATE?.getSubTab?.() || 'inbound';
   let selectedDate = Utils.today();
   let searchQ = '';
   let logTypeFilter = '';
   let curPage = 1;
+
+  const setSubTab = (nextTab) => {
+    activeTab = nextTab;
+    window.ERP_WMS_STATE?.setSubTab?.(nextTab);
+    curPage = 1;
+  };
 
   container.innerHTML = `
     <!-- WMS Location Command Bar -->
@@ -56,6 +63,9 @@ export async function renderWMS(container) {
       </div>
 
       <div class="flex flex-wrap gap-1.5">
+        <button type="button" id="wms-btn-mark-seen" class="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-semibold border border-white/15 transition" title="Mark new updates as seen">
+          <i class="fa-solid fa-check-double mr-1 text-emerald-400"></i>Mark Seen
+        </button>
         <button type="button" id="wms-btn-direct-in" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition">
           <i class="fa-solid fa-arrow-down-to-bracket mr-1"></i>Direct Receive (IN)
         </button>
@@ -74,17 +84,11 @@ export async function renderWMS(container) {
     <!-- KPI Strip -->
     <div id="wms-kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4"></div>
 
-    <!-- WMS Tabs -->
+    <!-- WMS Sub-Menu Tabs with Unread Badges -->
     <div class="card p-2 mb-4 flex flex-wrap justify-between items-center gap-2">
-      <div class="flex gap-1.5 overflow-x-auto" id="wms-tabs">
-        <button type="button" data-wtab="inbound" class="tab-btn active"><i class="fa-solid fa-dolly mr-1"></i>Inbound Receive (PO)</button>
-        <button type="button" data-wtab="outbound" class="tab-btn"><i class="fa-solid fa-truck-ramp-box mr-1"></i>Outbound Dispatch (SO)</button>
-        <button type="button" data-wtab="bins" class="tab-btn"><i class="fa-solid fa-table-cells mr-1"></i>Sub-Locations / Bins</button>
-        <button type="button" data-wtab="locator" class="tab-btn"><i class="fa-solid fa-magnifying-glass-location mr-1"></i>Bin Stock Locator</button>
-        <button type="button" data-wtab="daily" class="tab-btn"><i class="fa-solid fa-calendar-day mr-1"></i>Daily In/Out Log</button>
-      </div>
+      <div id="wms-tabs" class="flex gap-1.5 overflow-x-auto"></div>
       <div class="flex gap-1.5 items-center">
-        <input id="wms-search" class="input-field w-44 sm:w-52 text-xs" placeholder="Search PO, SO, SKU, Bin..." />
+        <input id="wms-search" class="input-field w-44 sm:w-52 text-xs" placeholder="Search PO, SO, Picklist, SKU, Bin..." />
         <button type="button" id="wms-scan-search" class="btn-secondary px-2.5 text-xs text-blue-700 border-blue-200 bg-blue-50/70" title="Scan Barcode"><i class="fa-solid fa-barcode"></i></button>
       </div>
     </div>
@@ -94,31 +98,30 @@ export async function renderWMS(container) {
   `;
 
   const refresh = async () => {
-    const [products, purchases, sales, allBins, allLogs] = await Promise.all([
+    const [products, purchases, sales, picklists, allBins, allLogs] = await Promise.all([
       DB.getAll('products'),
       DB.getAll('purchases'),
       DB.getAll('sales'),
+      DB.getAll('picklists').catch(() => []),
       DB.getAll('warehouseBins').catch(() => []),
       DB.getAll('wmsLogs').catch(() => [])
     ]);
 
     const wh = warehouses.find(w => w.id === activeWhId) || warehouses[0];
     const whBins = WMSEngine.getBinsForWarehouse(allBins, wh.id);
+    const unread = WMSEngine.getUnreadCounts({ whId: wh.id, purchases, sales, picklists, wmsLogs: allLogs });
 
-    // Scoped Pending Inbound POs for this Location
     const pendingPOs = purchases.filter(po => {
       if (String(po.warehouseId) !== String(wh.id)) return false;
       return (po.items || []).some(i => Number(i.qty || 0) > Number(i.receivedQty ?? i.qty ?? 0));
     });
     const pendingInQty = pendingPOs.reduce((s, po) => s + (po.items || []).reduce((a, i) => a + Math.max(0, Number(i.qty || 0) - Number(i.receivedQty ?? i.qty ?? 0)), 0), 0);
 
-    // Scoped Pending Outbound SOs for this Location
     const pendingSOs = sales.filter(s => {
       if (s.orderStage === 'Cancelled') return false;
       return (s.items || []).some(i => {
         const iWh = i.warehouseId || s.warehouseId;
-        const rem = Math.max(0, Number(i.qty || 0) - Number(i.deliveredQty ?? i.qty ?? 0));
-        return String(iWh) === String(wh.id) && rem > 0;
+        return String(iWh) === String(wh.id) && Number(i.qty || 0) > Number(i.deliveredQty ?? i.qty ?? 0);
       });
     });
     const pendingOutQty = pendingSOs.reduce((s, o) => s + (o.items || []).reduce((a, i) => {
@@ -127,9 +130,8 @@ export async function renderWMS(container) {
       return a + Math.max(0, Number(i.qty || 0) - Number(i.deliveredQty ?? i.qty ?? 0));
     }, 0), 0);
 
-    // Daily Movement Metrics for selectedDate & Location
     const whLogs = allLogs.filter(l => String(l.warehouseId) === String(wh.id));
-    const dayLogs = whLogs.filter(l => l.date === selectedDate);
+    const dayLogs = selectedDate ? whLogs.filter(l => l.date === selectedDate) : whLogs;
     const dayIn = dayLogs.filter(l => l.type === 'IN').reduce((a, x) => a + Number(x.qty || 0), 0);
     const dayOut = dayLogs.filter(l => l.type === 'OUT').reduce((a, x) => a + Number(x.qty || 0), 0);
     const totalWhStock = products.reduce((a, p) => a + Number(p.stock?.[wh.id] || 0), 0);
@@ -143,12 +145,12 @@ export async function renderWMS(container) {
       <div class="kpi-card border-l-4 border-l-blue-600">
         <p class="text-[11px] text-slate-500 font-bold">Pending Outbound (SO)</p>
         <p class="text-lg font-extrabold text-blue-700 mt-0.5">${pendingSOs.length} SO <span class="text-xs font-semibold text-slate-500">(-${pendingOutQty} pcs)</span></p>
-        <p class="text-[10px] text-slate-400">Waiting to pick &amp; dispatch</p>
+        <p class="text-[10px] text-slate-400">${unread.openPicklists} open picklist(s)</p>
       </div>
       <div class="kpi-card border-l-4 border-l-indigo-600">
-        <p class="text-[11px] text-slate-500 font-bold">Daily Activity (${selectedDate})</p>
+        <p class="text-[11px] text-slate-500 font-bold">Daily Activity (${selectedDate || 'All'})</p>
         <p class="text-lg font-extrabold mt-0.5"><span class="text-emerald-600">+${dayIn}</span> <span class="text-slate-300">/</span> <span class="text-rose-600">-${dayOut}</span></p>
-        <p class="text-[10px] text-slate-400">${dayLogs.length} movement(s) logged</p>
+        <p class="text-[10px] text-slate-400">${unread.dailyNew} new update(s) • ${dayLogs.length} log(s)</p>
       </div>
       <div class="kpi-card border-l-4 border-l-purple-600">
         <p class="text-[11px] text-slate-500 font-bold">Sub-Locations / On-Hand</p>
@@ -157,11 +159,36 @@ export async function renderWMS(container) {
       </div>
     `;
 
-    document.querySelectorAll('[data-wtab]').forEach(b => b.classList.toggle('active', b.dataset.wtab === activeTab));
+    const SUB_TABS = [
+      { id: 'inbound', label: 'Inbound Receive (PO)', icon: 'fa-dolly', badge: unread.inbound },
+      { id: 'outbound', label: 'Outbound Dispatch (SO)', icon: 'fa-truck-ramp-box', badge: unread.outbound },
+      { id: 'bins', label: 'Sub-Locations / Bins', icon: 'fa-table-cells', badge: 0 },
+      { id: 'locator', label: 'Bin Stock Locator', icon: 'fa-magnifying-glass-location', badge: 0 },
+      { id: 'daily', label: 'Daily In/Out Log', icon: 'fa-calendar-day', badge: unread.dailyNew }
+    ];
+
+    const tabsEl = document.getElementById('wms-tabs');
+    tabsEl.innerHTML = SUB_TABS.map(t => `
+      <button type="button" data-wtab="${t.id}" class="tab-btn inline-flex items-center gap-1.5 ${activeTab === t.id ? 'active' : ''}">
+        <i class="fa-solid ${t.icon}"></i>
+        <span>${t.label}</span>
+        ${t.badge > 0 ? `<span class="px-1.5 py-0.2 text-[10px] font-extrabold rounded-full ${activeTab === t.id ? 'bg-white text-blue-700' : 'bg-rose-600 text-white'}">${t.badge}</span>` : ''}
+      </button>
+    `).join('');
+
+    tabsEl.querySelectorAll('[data-wtab]').forEach(btn => {
+      btn.onclick = () => { setSubTab(btn.dataset.wtab); refresh(); };
+    });
+
     const panel = document.getElementById('wms-panel');
     const q = searchQ.trim().toLowerCase();
 
-    // Wire Top Quick Buttons
+    document.getElementById('wms-btn-mark-seen').onclick = async () => {
+      WMSEngine.markSeen(wh.id);
+      await window.ERP?.refreshWmsBadges?.();
+      Utils.toast(`Marked updates in ${wh.name} as seen!`);
+      refresh();
+    };
     document.getElementById('wms-btn-direct-in').onclick = () => openDirectModal('IN', wh, products, whBins);
     document.getElementById('wms-btn-direct-out').onclick = () => openDirectModal('OUT', wh, products, whBins);
     document.getElementById('wms-btn-move').onclick = () => openMoveModal(wh, products, whBins);
@@ -209,33 +236,46 @@ export async function renderWMS(container) {
       });
     }
 
-    // ==================== TAB 2: OUTBOUND (SO PICK & DISPATCH) ====================
+    // ==================== TAB 2: OUTBOUND (SO / PICKLIST & DISPATCH) ====================
     else if (activeTab === 'outbound') {
-      const list = pendingSOs.filter(s => !q || `${s.invoiceNo} ${s.customerName}`.toLowerCase().includes(q)).slice().reverse();
+      const findPickForSale = (s) => picklists.find(pk => pk.refSaleId === s.id || pk.refInvoiceNo === s.invoiceNo);
+      const list = pendingSOs.filter(s => {
+        const pk = findPickForSale(s);
+        return !q || `${s.invoiceNo} ${s.customerName} ${pk?.pickNo || s.picklistNo || ''}`.toLowerCase().includes(q);
+      }).slice().reverse();
+
       panel.innerHTML = `
         <div class="card overflow-hidden">
           <div class="px-4 py-2.5 bg-slate-50 border-b flex justify-between items-center text-xs">
             <span class="font-bold text-slate-700"><i class="fa-solid fa-truck-ramp-box text-blue-600 mr-1.5"></i>Pending Outbound Sales Orders for ${wh.name} (${list.length})</span>
-            <span class="text-slate-400">Pick from Shelf / Bin &amp; Generate Delivery Note</span>
+            <span class="text-slate-400">Picklist No. + Shelf / Bin Dispatch</span>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-xs text-left">
               <thead class="bg-slate-50 border-b text-slate-600">
-                <tr><th class="p-3">Invoice / Date</th><th class="p-3">Customer</th><th class="p-3">Pipeline / Delivery</th><th class="p-3 text-right">To Dispatch</th><th class="p-3 text-right">Action</th></tr>
+                <tr><th class="p-3">Invoice / Date</th><th class="p-3">Picklist No.</th><th class="p-3">Customer</th><th class="p-3">Stage / Delivery</th><th class="p-3 text-right">To Dispatch</th><th class="p-3 text-right">Action</th></tr>
               </thead>
               <tbody class="divide-y">
                 ${!list.length
-                  ? `<tr><td colspan="5" class="p-8 text-center text-slate-400">No pending Sales Orders to dispatch from ${wh.name}!</td></tr>`
+                  ? `<tr><td colspan="6" class="p-8 text-center text-slate-400">No pending Sales Orders to dispatch from ${wh.name}!</td></tr>`
                   : list.map(s => {
                       const whItems = (s.items || []).filter(i => String(i.warehouseId || s.warehouseId) === String(wh.id));
                       const rem = whItems.reduce((a, i) => a + Math.max(0, Number(i.qty || 0) - Number(i.deliveredQty ?? i.qty ?? 0)), 0);
+                      const pk = findPickForSale(s);
+                      const pickLabel = pk?.pickNo || s.picklistNo || '-';
                       return `
                         <tr class="hover:bg-slate-50">
                           <td class="p-3"><div class="font-mono font-bold text-slate-800">${s.invoiceNo}</div><div class="text-[10px] text-slate-400">${s.date}</div></td>
+                          <td class="p-3">
+                            ${pickLabel !== '-'
+                              ? `<span class="badge bg-purple-100 text-purple-800 font-mono font-bold">${pickLabel}</span>`
+                              : `<span class="text-slate-400 text-[11px]">No Picklist</span>`}
+                          </td>
                           <td class="p-3 font-semibold">${s.customerName}</td>
                           <td class="p-3"><span class="badge bg-blue-100 text-blue-700">${s.orderStage || 'Confirmed'}</span> <span class="text-slate-500 ml-1">${s.deliveryMethod || 'Self-Pickup'}</span></td>
                           <td class="p-3 text-right font-extrabold text-blue-700">${rem} pcs</td>
-                          <td class="p-3 text-right">
+                          <td class="p-3 text-right whitespace-nowrap space-x-1">
+                            ${pk ? `<button type="button" data-wms-prpk="${pk.id}" class="btn-secondary text-[11px] py-1 px-2" title="Print Picklist"><i class="fa-solid fa-clipboard-list text-purple-700"></i></button>` : ''}
                             <button type="button" data-wms-disp="${s.id}" class="btn-primary text-xs py-1"><i class="fa-solid fa-truck-fast"></i> Pick &amp; Dispatch</button>
                           </td>
                         </tr>`;
@@ -245,8 +285,11 @@ export async function renderWMS(container) {
           </div>
         </div>`;
 
+      panel.querySelectorAll('[data-wms-prpk]').forEach(btn => {
+        btn.onclick = () => StockControl.printPicklist(picklists.find(x => x.id === btn.dataset.wmsPrpk), settings);
+      });
       panel.querySelectorAll('[data-wms-disp]').forEach(btn => {
-        btn.onclick = () => openDispatchSOModal(sales.find(x => x.id === btn.dataset.wmsDisp), wh, products, whBins);
+        btn.onclick = () => openDispatchSOModal(sales.find(x => x.id === btn.dataset.wmsDisp), findPickForSale(sales.find(x => x.id === btn.dataset.wmsDisp)), wh, products, whBins);
       });
     }
 
@@ -576,15 +619,21 @@ export async function renderWMS(container) {
         });
         Utils.closeModal();
         Utils.toast(`Received ${res.grnNo} into ${wh.name} & updated PO!`);
+        await window.ERP?.refreshWmsBadges?.();
         refresh();
       } catch (err) { Utils.toast(err.message, 'error'); }
     };
   };
 
-  const openDispatchSOModal = (sale, wh, products, whBins) => {
+  const openDispatchSOModal = (sale, pickObj, wh, products, whBins) => {
     if (!sale) return;
-    Utils.openModal(`WMS Pick & Dispatch — ${sale.invoiceNo}`, `
+    const pickNoLabel = pickObj?.pickNo || sale.picklistNo || 'None';
+    Utils.openModal(`WMS Pick & Dispatch — ${sale.invoiceNo} (Picklist: ${pickNoLabel})`, `
       <form id="f-wms-disp" class="space-y-3 text-xs" novalidate>
+        <div class="p-2.5 rounded-xl bg-purple-50 border border-purple-200 flex flex-wrap justify-between items-center gap-2">
+          <div><strong>Invoice No:</strong> <span class="font-mono">${sale.invoiceNo}</span> • <strong>Customer:</strong> ${sale.customerName}</div>
+          <div><strong>Picklist No:</strong> <span class="badge bg-purple-600 text-white font-mono">${pickNoLabel}</span></div>
+        </div>
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
           <div><label class="font-semibold block mb-0.5">Dispatch Date</label><input id="wd-date" type="date" class="input-field" value="${selectedDate || Utils.today()}" /></div>
           <div><label class="font-semibold block mb-0.5">Driver / Courier</label><input id="wd-drv" class="input-field" placeholder="Driver name..." /></div>
@@ -600,8 +649,9 @@ export async function renderWMS(container) {
                 const rem = Math.max(0, Number(it.qty || 0) - Number(it.deliveredQty ?? it.qty ?? 0));
                 const prod = products.find(p => p.id === it.productId);
                 const bd = WMSEngine.getProductBinBreakdown(prod, wh.id, whBins);
+                const pkItem = pickObj?.items?.find(x => x.productId === it.productId);
                 const opts = [
-                  ...bd.entries.map(e => `<option value="${e.binId}">${e.binCode} (Have: ${e.qty})</option>`),
+                  ...bd.entries.map(e => `<option value="${e.binId}" ${pkItem?.binCode === e.binCode ? 'selected' : ''}>${e.binCode} (Have: ${e.qty})</option>`),
                   `<option value="">General / Unassigned (OH: ${bd.onHand})</option>`
                 ].join('');
                 return `<tr class="${rem === 0 ? 'opacity-45' : ''}">
@@ -617,7 +667,7 @@ export async function renderWMS(container) {
         <div><label class="font-semibold block mb-0.5">Dispatch Note</label><input id="wd-note" class="input-field" placeholder="Dispatched via WMS..." /></div>
         <div class="flex justify-end gap-2 pt-2 border-t">
           <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
-          <button type="submit" class="btn-primary">Confirm Dispatch &amp; Delivery Note</button>
+          <button type="submit" class="btn-primary">Confirm Dispatch &amp; Delivery Doc</button>
         </div>
       </form>`, 'xl');
 
@@ -653,6 +703,7 @@ export async function renderWMS(container) {
         });
         Utils.closeModal();
         Utils.toast(`Dispatched ${res.delivery.deliveryNo} & updated ${sale.invoiceNo}!`);
+        await window.ERP?.refreshWmsBadges?.();
         refresh();
       } catch (err) { Utils.toast(err.message, 'error'); }
     };
@@ -699,6 +750,7 @@ export async function renderWMS(container) {
         });
         Utils.closeModal();
         Utils.toast(`Recorded ${log.logNo} (${type})!`);
+        await window.ERP?.refreshWmsBadges?.();
         refresh();
       } catch (err) { Utils.toast(err.message, 'error'); }
     };
@@ -763,12 +815,8 @@ export async function renderWMS(container) {
     };
   };
 
-  // Wire Controls
   document.getElementById('wms-wh-sel').onchange = (e) => { activeWhId = e.target.value; curPage = 1; refresh(); };
   document.getElementById('wms-date').onchange = (e) => { selectedDate = e.target.value; curPage = 1; refresh(); };
-  document.querySelectorAll('[data-wtab]').forEach(btn => {
-    btn.onclick = () => { activeTab = btn.dataset.wtab; curPage = 1; refresh(); };
-  });
   document.getElementById('wms-search').oninput = Utils.debounce((e) => { searchQ = e.target.value; curPage = 1; refresh(); }, 220);
   document.getElementById('wms-scan-search').onclick = () => runScan((code) => {
     const inp = document.getElementById('wms-search');
