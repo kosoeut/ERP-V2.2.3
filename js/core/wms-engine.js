@@ -568,21 +568,31 @@ export const WMSEngine = {
 
   printBinLabel(bin, companyName = 'SmartBiz ERP') {
     if (!bin) return;
-    if (!window.JsBarcode) return Utils.toast('JsBarcode library not loaded', 'error');
     const area = document.getElementById('print-area');
     if (!area) return;
+
+    let qrHtml = '';
+    if (typeof window.qrcode === 'function') {
+      const qr = window.qrcode(0, 'M');
+      qr.addData(String(bin.code || ''));
+      qr.make();
+      qrHtml = qr.createSvgTag({ scalable: true, margin: 1 })
+        .replace('<svg ', '<svg style="width:110px;height:110px;display:block;margin:6px auto;" ');
+    }
 
     area.innerHTML = `
       <div style="width:90mm;margin:10mm auto;padding:5mm;border:2px solid #0f172a;border-radius:6px;text-align:center;">
         <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#475569;">${companyName} • ${bin.warehouseName || ''}</div>
         <div style="font-size:22px;font-weight:900;letter-spacing:0.05em;margin:3px 0;color:#0f172a;">${bin.code}</div>
         <div style="font-size:11px;color:#334155;margin-bottom:4px;">Zone: ${bin.zone || '-'} | Rack: ${bin.rack || '-'} | Shelf: ${bin.shelf || '-'} | Bin: ${bin.bin || '-'}</div>
-        <svg id="wms-bin-bc" style="margin:0 auto;display:block;"></svg>
+        ${qrHtml || '<svg id="wms-bin-bc" style="margin:0 auto;display:block;"></svg>'}
       </div>`;
-    try {
-      JsBarcode('#wms-bin-bc', bin.code, { format: 'CODE128', width: 2, height: 50, fontSize: 13 });
-      setTimeout(() => window.print(), 160);
-    } catch (_) {
+
+    if (!qrHtml && window.JsBarcode) {
+      try { JsBarcode('#wms-bin-bc', bin.code, { format: 'CODE128', width: 2, height: 50, fontSize: 13 }); } catch (_) {}
+    }
+    setTimeout(() => window.print(), 160);
+  }, catch (_) {
       Utils.toast('Invalid characters in Bin Code', 'error');
     }
   },
