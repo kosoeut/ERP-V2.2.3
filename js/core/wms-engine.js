@@ -95,7 +95,10 @@ export const WMSEngine = {
     return saved;
   },
 
-  async logMovement({ type, date, warehouseId, warehouseName, product, qty, fromBin = null, toBin = null, refType = 'DIRECT', refDocNo = '', note = '' }) {
+  // Unified movement logger used by WMS, PO, SO, and Returns
+  async logMovement({ type, date = Utils.today(), warehouseId, warehouseName = '', product = null, qty, fromBin = null, toBin = null, refType = 'DIRECT', refDocNo = '', note = '' }) {
+    const q = Math.abs(Number(qty || 0));
+    if (!q || !warehouseId) return null;
     const emp = window.ERP?.currentEmployee;
     const prefix = type === 'IN' ? 'WIN' : type === 'OUT' ? 'WOUT' : 'WMV';
     return DB.save('wmsLogs', {
@@ -103,21 +106,72 @@ export const WMSEngine = {
       date: date || Utils.today(),
       timestamp: new Date().toISOString(),
       type,
-      warehouseId: warehouseId || '',
-      warehouseName: warehouseName || '',
+      warehouseId: String(warehouseId),
+      warehouseName: warehouseName || String(warehouseId),
       productId: product?.id || '',
       sku: product?.sku || '',
-      productName: product?.name || '',
-      qty: Math.abs(Number(qty || 0)),
+      productName: product?.name || product?.productName || '',
+      qty: q,
       fromBinId: fromBin?.id || '',
       fromBinCode: fromBin?.code || (fromBin === 'UNASSIGNED' ? 'UNASSIGNED' : ''),
       toBinId: toBin?.id || '',
       toBinCode: toBin?.code || '',
       refType,
       refDocNo: String(refDocNo || '').trim(),
-      operatorName: emp?.name || emp?.email || 'Warehouse Staff',
+      operatorName: emp?.name || emp?.email || 'System / Staff',
       note: String(note || '').trim()
     });
+  },
+
+  async removeLogsByRef(refDocNo) {
+    if (!refDocNo) return;
+    const logs = await DB.getAll('wmsLogs').catch(() => []);
+    for (const l of logs) {
+      if (l.refDocNo === refDocNo || String(l.refDocNo || '').includes(refDocNo)) {
+        await DB.remove('wmsLogs', l.id).catch(() => {});
+      }
+    }
+  },
+
+  // Unread WMS badges helper (Inbound POs, Outbound SOs, Picklists, Daily logs since last seen)
+  getUnreadCounts({ whId, purchases = [], sales = [], picklists = [], wmsLogs = [] }) {
+    const key = `wms_last_seen_${whId}`;
+    const lastSeenIso = localStorage.getItem(key) || '2000-01-01T00:00:00.000Z';
+
+    const pendingInPOs = (purchases || []).filter(po => {
+      if (String(po.warehouseId) !== String(whId)) return false;
+      return (po.items || []).some(i => Number(i.qty || 0) > Number(i.receivedQty ?? i.qty ?? 0));
+    });
+
+    const pendingOutSOs = (sales || []).filter(s => {
+      if (s.orderStage === 'Cancelled') return false;
+      return (s.items || []).some(i => {
+        const iWh = i.warehouseId || s.warehouseId;
+        return String(iWh) === String(whId) && Number(i.qty || 0) > Number(i.deliveredQty ?? i.qty ?? 0);
+      });
+    });
+
+    const openPicklists = (picklists || []).filter(pk => {
+      if (pk.status === 'Picked' || pk.status === 'Completed' || pk.status === 'Cancelled') return false;
+      return (pk.items || []).some(i => !i.warehouseId || String(i.warehouseId) === String(whId));
+    });
+
+    const newLogs = (wmsLogs || []).filter(l =>
+      String(l.warehouseId) === String(whId) && String(l.timestamp || '') > lastSeenIso
+    );
+
+    return {
+      inbound: pendingInPOs.length,
+      outbound: pendingOutSOs.length + openPicklists.length,
+      openPicklists: openPicklists.length,
+      dailyNew: newLogs.length,
+      total: pendingInPOs.length + pendingOutSOs.length + newLogs.length
+    };
+  },
+
+  markSeen(whId) {
+    if (!whId) return;
+    localStorage.setItem(`wms_last_seen_${whId}`, new Date().toISOString());
   },
 
   // 1. INBOUND: Receive PO items into Warehouse + Shelf/Bin + FIFO + PO GRN Sync
@@ -219,9 +273,10 @@ export const WMSEngine = {
   // 2. OUTBOUND: Pick from Shelf/Bin & Dispatch Sales Order + FIFO + Delivery Note Sync
   async dispatchForSO({ saleId, warehouseId, date = Utils.today(), driverName = '', method = 'Company Delivery Van', note = '', lines = [] }) {
     BranchGuard.assertWarehouseAccess?.(warehouseId);
-    const [sales, products, warehouses, bins, customers] = await Promise.all([
+    const [sales, products, warehouses, bins, customers, picklists] = await Promise.all([
       DB.getAll('sales'), DB.getAll('products'), DB.getAll('warehouses'),
-      DB.getAll('warehouseBins').catch(() => []), DB.getAll('customers').catch(() => [])
+      DB.getAll('warehouseBins').catch(() => []), DB.getAll('customers').catch(() => []),
+      DB.getAll('picklists').catch(() => [])
     ]);
 
     const sale = sales.find(x => x.id === saleId);
@@ -232,7 +287,6 @@ export const WMSEngine = {
     const activeLines = (lines || []).filter(l => Number(l.qty || 0) > 0);
     if (!activeLines.length) throw new Error('Enter Dispatch Qty > 0 for at least one item');
 
-    // Validate stock first
     for (const ln of activeLines) {
       const soItem = sale.items[ln.lineIndex];
       if (!soItem) continue;
@@ -280,6 +334,7 @@ export const WMSEngine = {
       dispatchItems.push({
         lineIndex: ln.lineIndex,
         productId: soItem.productId,
+        sku: prod?.sku || soItem.sku || '',
         name: soItem.name || prod?.name || '',
         warehouseId: wh.id,
         warehouseName: wh.name,
@@ -332,11 +387,19 @@ export const WMSEngine = {
     sale.fifoBreakdown = [...(sale.fifoBreakdown || []), ...batchBreakdown];
     await DB.save('sales', sale);
 
+    // Mark any open picklist for this SO as Picked
+    for (const pk of picklists) {
+      if ((pk.refSaleId === sale.id || pk.refInvoiceNo === sale.invoiceNo) && pk.status !== 'Picked') {
+        pk.status = 'Picked';
+        await DB.save('picklists', pk);
+      }
+    }
+
     await Audit.log('WMS_SO_DISPATCHED', 'wms', `${sale.invoiceNo} -> ${delNo} (${wh.name})`);
     return { delivery, sale };
   },
 
-  // 3. DIRECT LOCATION IN / OUT (Manual Warehouse Receipt or Dispatch with Bin & FIFO)
+  // 3. DIRECT LOCATION IN / OUT
   async directInOut({ type = 'IN', warehouseId, date = Utils.today(), productId, qty, binId = '', unitCost = 0, refDocNo = '', note = '' }) {
     BranchGuard.assertWarehouseAccess?.(warehouseId);
     const q = Math.abs(Number(qty || 0));
@@ -400,7 +463,7 @@ export const WMSEngine = {
     return log;
   },
 
-  // 4. BIN-TO-BIN RELOCATION (Or Assign Unassigned Stock to a Shelf/Bin)
+  // 4. BIN-TO-BIN RELOCATION
   async moveBinToBin({ warehouseId, date = Utils.today(), productId, fromBinId = 'UNASSIGNED', toBinId, qty, note = '' }) {
     BranchGuard.assertWarehouseAccess?.(warehouseId);
     const q = Math.abs(Number(qty || 0));
@@ -502,7 +565,7 @@ export const WMSEngine = {
       statusBadge: warehouseName.toUpperCase(),
       partyTitle: 'Location / Warehouse',
       partyName: warehouseName,
-      partyMeta: `Total Movements: ${logs.length} | In: +${totalIn} | Out: -${totalOut} | Relocations:${totalMove}`,
+      partyMeta: `Total Movements: ${logs.length} | In: +${totalIn} | Out: -${totalOut} | Relocations: ${totalMove}`,
       bodyHTML,
       totalsHTML: `<div>Total Received (IN): <strong>+${totalIn}</strong></div><div>Total Dispatched (OUT): <strong>-${totalOut}</strong></div><div>Bin Moves: <strong>${totalMove}</strong></div>`,
       settings,
