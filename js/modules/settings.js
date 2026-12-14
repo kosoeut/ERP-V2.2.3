@@ -381,29 +381,33 @@ export async function renderSettings(container, initialTab = 'company') {
     });
   }
 
-  // 2B. TELEGRAM BOT ALERTS (INCLUDING WMS IN/OUT)
+  // 2B. TELEGRAM BOT ALERTS (SEPARATE SALES & WMS CHAT IDS)
   else if (initialTab === 'telegram') {
     const cfg = await TelegramAlert.getConfig();
     panel.innerHTML = `
       <form id="f-tg-tab" class="card p-5 max-w-2xl space-y-4 text-xs">
         <div class="border-b pb-2">
           <h3 class="font-bold text-base"><i class="fa-solid fa-paper-plane text-sky-600 mr-1.5"></i>Telegram Bot Alerts</h3>
-          <p class="text-slate-500 mt-0.5">Receive instant notifications for new sales, WMS In/Out, low stock, and daily cash closing.</p>
+          <p class="text-slate-500 mt-0.5">Route Sales Orders to a Sales group and WMS In/Out to a Warehouse group (blank uses Default Chat ID).</p>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div><label class="font-semibold block mb-1">Bot Token</label><input name="botToken" value="${cfg.botToken}" class="input-field font-mono" placeholder="123456789:ABCdef..." /></div>
-          <div><label class="font-semibold block mb-1">Chat ID / Group ID</label><input name="chatId" value="${cfg.chatId}" class="input-field font-mono" placeholder="-1001234567890" /></div>
+          <div><label class="font-semibold block mb-1">Default / Owner Chat ID</label><input name="chatId" value="${cfg.chatId}" class="input-field font-mono" placeholder="-1001234567890" /></div>
+          <div><label class="font-semibold block mb-1 text-blue-800">Sales Team Chat / Group ID (Optional)</label><input name="salesChatId" value="${cfg.salesChatId || ''}" class="input-field font-mono" placeholder="Leave blank to use Default ID" /></div>
+          <div><label class="font-semibold block mb-1 text-indigo-800">WMS / WH Group Chat ID (Optional)</label><input name="wmsChatId" value="${cfg.wmsChatId || ''}" class="input-field font-mono" placeholder="Leave blank to use Default ID" /></div>
         </div>
         <div class="p-3 bg-slate-50 rounded-xl border space-y-2 font-semibold">
           <label class="flex items-center gap-2"><input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''} /> Enable Telegram Notifications</label>
-          <label class="flex items-center gap-2"><input type="checkbox" name="onNewSale" ${cfg.onNewSale ? 'checked' : ''} /> Alert on New Sales Order</label>
-          <label class="flex items-center gap-2 text-indigo-800"><input type="checkbox" name="onWmsInOut" ${cfg.onWmsInOut !== false ? 'checked' : ''} /> Alert on WMS Inbound / Outbound / Dispatch</label>
-          <label class="flex items-center gap-2"><input type="checkbox" name="onLowStock" ${cfg.onLowStock ? 'checked' : ''} /> Alert on Low Stock</label>
-          <label class="flex items-center gap-2"><input type="checkbox" name="onDailyClosing" ${cfg.onDailyClosing ? 'checked' : ''} /> Alert on Daily Cash Closing</label>
+          <label class="flex items-center gap-2 text-blue-800"><input type="checkbox" name="onNewSale" ${cfg.onNewSale ? 'checked' : ''} /> Alert on New Sales Order (→ Sales Group)</label>
+          <label class="flex items-center gap-2 text-indigo-800"><input type="checkbox" name="onWmsInOut" ${cfg.onWmsInOut !== false ? 'checked' : ''} /> Alert on WMS Inbound / Outbound / Dispatch (→ WMS Group)</label>
+          <label class="flex items-center gap-2"><input type="checkbox" name="onLowStock" ${cfg.onLowStock ? 'checked' : ''} /> Alert on Low Stock (→ Default)</label>
+          <label class="flex items-center gap-2"><input type="checkbox" name="onDailyClosing" ${cfg.onDailyClosing ? 'checked' : ''} /> Alert on Daily Cash Closing (→ Default)</label>
         </div>
         <div class="flex flex-wrap gap-2 pt-1">
           <button type="submit" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> Save Telegram Settings</button>
-          <button type="button" id="btn-tg-test" class="btn-secondary"><i class="fa-solid fa-paper-plane text-sky-600"></i> Send Test Message</button>
+          <button type="button" id="btn-tg-test" class="btn-secondary"><i class="fa-solid fa-paper-plane text-sky-600"></i> Test Default</button>
+          <button type="button" id="btn-tg-test-sales" class="btn-secondary text-blue-700"><i class="fa-solid fa-receipt"></i> Test Sales</button>
+          <button type="button" id="btn-tg-test-wms" class="btn-secondary text-indigo-700"><i class="fa-solid fa-boxes-packing"></i> Test WMS</button>
         </div>
       </form>
     `;
@@ -414,6 +418,8 @@ export async function renderSettings(container, initialTab = 'company') {
       return {
         botToken: String(fd.get('botToken') || '').trim(),
         chatId: String(fd.get('chatId') || '').trim(),
+        salesChatId: String(fd.get('salesChatId') || '').trim(),
+        wmsChatId: String(fd.get('wmsChatId') || '').trim(),
         enabled: fd.get('enabled') === 'on',
         onNewSale: fd.get('onNewSale') === 'on',
         onWmsInOut: fd.get('onWmsInOut') === 'on',
@@ -424,17 +430,27 @@ export async function renderSettings(container, initialTab = 'company') {
 
     document.getElementById('btn-tg-test').onclick = async () => {
       try {
-        await TelegramAlert.sendMessage(`<b>SmartBiz ERP v2.2</b>\nTest alert (Sales &amp; WMS) at ${new Date().toLocaleString()}.`, { ...readTg(), enabled: true });
-        Utils.toast('Test message sent to Telegram!');
-      } catch (err) {
-        Utils.toast('Telegram test failed: ' + err.message, 'error');
-      }
+        await TelegramAlert.sendMessage(`<b>SmartBiz ERP v2.2</b>\nDefault test alert at ${new Date().toLocaleString()}.`, { ...readTg(), enabled: true }, 'default');
+        Utils.toast('Default test message sent!');
+      } catch (err) { Utils.toast('Telegram test failed: ' + err.message, 'error'); }
+    };
+    document.getElementById('btn-tg-test-sales').onclick = async () => {
+      try {
+        await TelegramAlert.sendMessage(`<b>🧾 Sales Channel Test</b>\nNew SO alerts route here at ${new Date().toLocaleString()}.`, { ...readTg(), enabled: true }, 'sales');
+        Utils.toast('Sales test message sent!');
+      } catch (err) { Utils.toast('Sales test failed: ' + err.message, 'error'); }
+    };
+    document.getElementById('btn-tg-test-wms').onclick = async () => {
+      try {
+        await TelegramAlert.sendMessage(`<b>📦 WMS Channel Test</b>\nInbound / Outbound alerts route here at ${new Date().toLocaleString()}.`, { ...readTg(), enabled: true }, 'wms');
+        Utils.toast('WMS test message sent!');
+      } catch (err) { Utils.toast('WMS test failed: ' + err.message, 'error'); }
     };
 
     form.onsubmit = async (e) => {
       e.preventDefault();
       await TelegramAlert.saveConfig(readTg());
-      await Audit.log('TELEGRAM_UPDATED', 'settings', 'Updated Telegram Bot alert settings (incl. WMS In/Out)');
+      await Audit.log('TELEGRAM_UPDATED', 'settings', 'Updated Telegram Bot alert settings (Sales & WMS channels)');
       Utils.toast('Telegram settings saved!');
     };
   }
@@ -767,7 +783,6 @@ export async function renderSettings(container, initialTab = 'company') {
 
     panel.innerHTML = `
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <!-- Document & Letterhead Setup -->
         <form id="f-print" class="card p-5 space-y-3.5 text-xs">
           <div class="flex justify-between items-center border-b pb-2">
             <div>
@@ -812,7 +827,6 @@ export async function renderSettings(container, initialTab = 'company') {
             <div><label class="font-semibold block mb-0.5">Left (mm)</label><input id="pc-ml" type="number" min="0" max="50" step="0.5" class="input-field text-xs" value="${pc.marginLeftMm ?? 10}"></div>
           </div>
 
-          <!-- Letterhead Mode Section -->
           <div class="p-3 bg-indigo-50/60 rounded-xl border border-indigo-200 space-y-2.5">
             <div>
               <label class="font-bold text-indigo-950 block mb-1"><i class="fa-solid fa-heading mr-1"></i>Top Letterhead Style</label>
@@ -876,7 +890,6 @@ export async function renderSettings(container, initialTab = 'company') {
           <button type="submit" class="btn-primary w-full justify-center"><i class="fa-solid fa-floppy-disk"></i> Save Document &amp; Letterhead Setup</button>
         </form>
 
-        <!-- Custom Paper Size (mm) & Detailed Barcode Sticker Setup -->
         <form id="f-bc-cfg" class="card p-5 space-y-3.5 h-fit text-xs">
           <div class="flex justify-between items-center border-b pb-2">
             <div>
