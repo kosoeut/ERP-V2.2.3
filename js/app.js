@@ -2,15 +2,24 @@ import { DB } from './core/db.js';
 import { Auth } from './core/auth.js';
 import { i18n } from './core/i18n.js';
 import { Utils } from './core/utils.js';
+import { WMSEngine } from './core/wms-engine.js';
 
 const APP_VERSION = 'v2.2 Cloud';
 const BRAND_CACHE_KEY = 'smartbiz_brand_cache';
 const SIDEBAR_MINI_KEY = 'smartbiz_sidebar_minimized';
 
 let currentRoute = 'dashboard';
+let activeWmsSubTab = 'inbound';
 let deferredInstallPrompt = null;
 let lastKnownBrand = null;
 let sidebarMinimized = localStorage.getItem(SIDEBAR_MINI_KEY) === '1';
+let wmsBadgeCounts = { inbound: 0, outbound: 0, openPicklists: 0, dailyNew: 0, total: 0 };
+
+window.ERP_WMS_STATE = {
+  getSubTab: () => activeWmsSubTab,
+  setSubTab: (t) => { activeWmsSubTab = t; },
+  refreshBadges: () => refreshWmsBadges()
+};
 
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
@@ -52,9 +61,18 @@ const MENU_GROUPS = [
     ]
   },
   {
-    id: 'grp-inventory', en: 'Inventory, WMS & BOM', my: 'ကုန်ပစ္စည်း၊ WMS နှင့် BOM', icon: 'fa-boxes-stacked', open: false,
+    id: 'grp-wms', en: 'Warehouse (WMS)', my: 'ဂိုဒေါင် (WMS)', icon: 'fa-boxes-packing', open: false, isWmsMain: true,
     items: [
-      { id: 'wms', en: 'Location WMS & Bins', my: 'ဂိုဒေါင်စီမံခန့်ခွဲမှု (WMS)', icon: 'fa-boxes-packing', perm: 'wms' },
+      { id: 'wms-inbound', en: 'Inbound Receive (PO)', my: 'အဝင်လက်ခံ (PO)', icon: 'fa-dolly', perm: 'wms', wmsTab: 'inbound' },
+      { id: 'wms-outbound', en: 'Outbound Dispatch (SO)', my: 'အထွက်ပို့ (SO / Pick)', icon: 'fa-truck-ramp-box', perm: 'wms', wmsTab: 'outbound' },
+      { id: 'wms-bins', en: 'Sub-Locations / Bins', my: 'စင် / Bin များ', icon: 'fa-table-cells', perm: 'wms', wmsTab: 'bins' },
+      { id: 'wms-locator', en: 'Bin Stock Locator', my: 'စင်အလိုက် လက်ကျန်ရှာရန်', icon: 'fa-magnifying-glass-location', perm: 'wms', wmsTab: 'locator' },
+      { id: 'wms-daily', en: 'Daily In/Out Log', my: 'နေ့စဉ် အဝင်/အထွက် မှတ်တမ်း', icon: 'fa-calendar-day', perm: 'wms', wmsTab: 'daily' }
+    ]
+  },
+  {
+    id: 'grp-inventory', en: 'Inventory & BOM', my: 'ကုန်ပစ္စည်း နှင့် BOM', icon: 'fa-boxes-stacked', open: false,
+    items: [
       { id: 'products', en: 'Products Setup', my: 'ကုန်ပစ္စည်းစာရင်း', icon: 'fa-box-open', perm: 'inventory' },
       { id: 'stock-list', en: 'Stock Control & FIFO', my: 'လက်ကျန်ထိန်းချုပ်မှု နှင့် FIFO', icon: 'fa-warehouse', perm: 'inventory' },
       { id: 'product-ledger', en: 'Product Ledger (Stock Card)', my: 'ကုန်ပစ္စည်း အဝင်/အထွက် (Ledger)', icon: 'fa-book-bookmark', perm: 'inventory' },
@@ -113,7 +131,12 @@ const ROUTES = {
   purchases: { en: 'Purchase Orders', my: 'အဝယ်ဘောက်ချာများ', file: './modules/purchases.js', fn: 'renderPurchases' },
   'purchase-returns': { en: 'Purchase Returns', my: 'အဝယ်ပြန်ပို့', file: './modules/purchases.js', fn: 'renderPurchaseReturns' },
   suppliers: { en: 'Suppliers', my: 'ကုန်ပစ္စည်းတင်သွင်းသူများ', file: './modules/purchases.js', fn: 'renderSuppliers' },
-  wms: { en: 'Location WMS & Bins', my: 'ဂိုဒေါင်စီမံခန့်ခွဲမှု (WMS)', file: './modules/wms.js', fn: 'renderWMS', altFn: 'renderWms' },
+  wms: { en: 'Warehouse (WMS)', my: 'ဂိုဒေါင် (WMS)', file: './modules/wms.js', fn: 'renderWMS', altFn: 'renderWms' },
+  'wms-inbound': { en: 'WMS — Inbound Receive (PO)', my: 'WMS — အဝင်လက်ခံ (PO)', file: './modules/wms.js', fn: 'renderWMS', wmsTab: 'inbound' },
+  'wms-outbound': { en: 'WMS — Outbound Dispatch (SO)', my: 'WMS — အထွက်ပို့ (SO / Pick)', file: './modules/wms.js', fn: 'renderWMS', wmsTab: 'outbound' },
+  'wms-bins': { en: 'WMS — Sub-Locations / Bins', my: 'WMS — စင် / Bin များ', file: './modules/wms.js', fn: 'renderWMS', wmsTab: 'bins' },
+  'wms-locator': { en: 'WMS — Bin Stock Locator', my: 'WMS — စင်အလိုက် လက်ကျန်ရှာရန်', file: './modules/wms.js', fn: 'renderWMS', wmsTab: 'locator' },
+  'wms-daily': { en: 'WMS — Daily In/Out Log', my: 'WMS — နေ့စဉ် အဝင်/အထွက် မှတ်တမ်း', file: './modules/wms.js', fn: 'renderWMS', wmsTab: 'daily' },
   inventory: { en: 'Stock Control & FIFO', my: 'လက်ကျန်ထိန်းချုပ်မှု နှင့် FIFO', file: './modules/inventory.js', fn: 'renderStockList' },
   products: { en: 'Products Setup', my: 'ကုန်ပစ္စည်းစာရင်း', file: './modules/inventory.js', fn: 'renderProducts' },
   'stock-list': { en: 'Stock Control & FIFO', my: 'လက်ကျန်ထိန်းချုပ်မှု နှင့် FIFO', file: './modules/inventory.js', fn: 'renderStockList' },
@@ -293,6 +316,35 @@ function initSidebarMinimizeControl() {
   applySidebarMinimizedState();
 }
 
+async function refreshWmsBadges() {
+  if (!hasPerm('wms')) {
+    wmsBadgeCounts = { inbound: 0, outbound: 0, openPicklists: 0, dailyNew: 0, total: 0 };
+    return wmsBadgeCounts;
+  }
+  try {
+    const [allWhs, purchases, sales, picklists, wmsLogs] = await Promise.all([
+      DB.getAll('warehouses').catch(() => []),
+      DB.getAll('purchases').catch(() => []),
+      DB.getAll('sales').catch(() => []),
+      DB.getAll('picklists').catch(() => []),
+      DB.getAll('wmsLogs').catch(() => [])
+    ]);
+    const allowedWhs = BranchGuard.filterWarehouses ? BranchGuard.filterWarehouses(allWhs) : allWhs;
+    const agg = { inbound: 0, outbound: 0, openPicklists: 0, dailyNew: 0, total: 0 };
+    for (const w of allowedWhs) {
+      const c = WMSEngine.getUnreadCounts({ whId: w.id, purchases, sales, picklists, wmsLogs });
+      agg.inbound += c.inbound;
+      agg.outbound += c.outbound;
+      agg.openPicklists += c.openPicklists;
+      agg.dailyNew += c.dailyNew;
+      agg.total += c.total;
+    }
+    wmsBadgeCounts = agg;
+    renderSidebar();
+  } catch (_) {}
+  return wmsBadgeCounts;
+}
+
 window.ERP = {
   version: APP_VERSION,
   currentEmployee: null,
@@ -317,7 +369,8 @@ window.ERP = {
   closeModal: () => forceCloseModal(),
   navigate: (route) => navigate(route),
   refreshHeader: () => syncBrandAndCurrencies(),
-  reloadHeader: () => syncBrandAndCurrencies()
+  reloadHeader: () => syncBrandAndCurrencies(),
+  refreshWmsBadges: () => refreshWmsBadges()
 };
 
 function isStandalonePWA() {
@@ -365,34 +418,56 @@ function applyCachedBrand() {
   if (lastKnownBrand) Utils.applyBrandIdentity(lastKnownBrand);
 }
 
+function getItemBadgeCount(it) {
+  if (it.wmsTab === 'inbound') return wmsBadgeCounts.inbound;
+  if (it.wmsTab === 'outbound') return wmsBadgeCounts.outbound;
+  if (it.wmsTab === 'daily') return wmsBadgeCounts.dailyNew;
+  return 0;
+}
+
 function buildGroupMenuHtml() {
   const htmlParts = [];
   for (const g of MENU_GROUPS) {
     const visibleItems = g.items.filter(it => hasPerm(it.perm));
     if (!visibleItems.length) continue;
 
-    const isActiveGrp = visibleItems.some(it => it.id === currentRoute);
+    const isActiveGrp = visibleItems.some(it => {
+      if (it.id === currentRoute) return true;
+      if (g.isWmsMain && currentRoute === 'wms' && it.wmsTab === activeWmsSubTab) return true;
+      return false;
+    });
     const isOpen = !!g.open;
     const grpBtnCls = isActiveGrp || isOpen
       ? 'bg-blue-950/70 text-white border border-blue-700/60 shadow-sm'
       : 'bg-slate-900/50 text-slate-200 border border-slate-800/90 hover:bg-slate-800/80';
 
+    const mainBadge = g.isWmsMain && wmsBadgeCounts.total > 0
+      ? `<span class="px-1.5 py-0.5 text-[10px] font-extrabold rounded-full bg-rose-600 text-white sb-hide-mini">${wmsBadgeCounts.total}</span>`
+      : '';
+
     const itemsHtml = visibleItems.map(it => {
-      const active = it.id === currentRoute;
+      const active = it.id === currentRoute || (g.isWmsMain && currentRoute === 'wms' && it.wmsTab === activeWmsSubTab);
       const btnCls = active
         ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-600/30'
         : 'text-slate-400 hover:text-white hover:bg-slate-800/70';
       const icoCls = active ? 'text-white' : 'text-slate-400';
+      const cnt = getItemBadgeCount(it);
+      const itemBadge = cnt > 0
+        ? `<span class="ml-auto px-1.5 py-0.2 text-[10px] font-extrabold rounded-full ${active ? 'bg-white text-blue-700' : 'bg-amber-500 text-slate-950'} sb-hide-mini">${cnt}</span>`
+        : '';
+
       return '<button type="button" data-route="' + it.id + '" title="' + lbl(it) + '" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13px] transition ' + btnCls + '">'
         + '<i class="fa-solid ' + it.icon + ' w-4 text-center shrink-0 ' + icoCls + '"></i>'
-        + '<span class="truncate sb-hide-mini">' + lbl(it) + '</span></button>';
+        + '<span class="truncate sb-hide-mini">' + lbl(it) + '</span>'
+        + itemBadge + '</button>';
     }).join('');
 
     htmlParts.push(
       '<div class="mb-2">'
       + '<button type="button" data-grp-toggle="' + g.id + '" title="' + lbl(g) + '" class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl text-[13px] font-bold transition ' + grpBtnCls + '">'
-      + '<span class="flex items-center gap-3"><i class="fa-solid ' + g.icon + ' w-4 text-center shrink-0 text-blue-400"></i><span class="truncate sb-hide-mini">' + lbl(g) + '</span></span>'
-      + '<i class="fa-solid ' + (isOpen ? 'fa-chevron-down' : 'fa-chevron-right') + ' text-[11px] text-slate-400 sb-hide-mini"></i>'
+      + '<span class="flex items-center gap-3 min-w-0"><i class="fa-solid ' + g.icon + ' w-4 text-center shrink-0 text-blue-400"></i><span class="truncate sb-hide-mini">' + lbl(g) + '</span></span>'
+      + '<span class="flex items-center gap-1.5 shrink-0">' + mainBadge
+      + '<i class="fa-solid ' + (isOpen ? 'fa-chevron-down' : 'fa-chevron-right') + ' text-[11px] text-slate-400 sb-hide-mini"></i></span>'
       + '</button>'
       + '<div data-grp-body="' + g.id + '" class="mt-1.5 ml-4 pl-3 border-l border-slate-700/80 space-y-1 ' + (isOpen ? '' : 'hidden') + '">'
       + itemsHtml
@@ -403,7 +478,7 @@ function buildGroupMenuHtml() {
 }
 
 function buildBottomNavHtml() {
-  const quickIds = ['dashboard', 'wms', 'sales', 'purchases', 'product-ledger'];
+  const quickIds = ['dashboard', 'wms-inbound', 'sales', 'purchases', 'product-ledger'];
   const items = quickIds
     .map(id => {
       const grp = MENU_GROUPS.find(g => g.items.some(i => i.id === id));
@@ -472,6 +547,7 @@ async function navigate(routeId) {
   const target = ROUTES[routeId] ? routeId : 'dashboard';
   const cfg = ROUTES[target];
   currentRoute = target;
+  if (cfg.wmsTab) activeWmsSubTab = cfg.wmsTab;
 
   const parent = MENU_GROUPS.find(g => g.items.some(i => i.id === target));
   if (parent) {
@@ -567,7 +643,7 @@ async function openGlobalSearch() {
 
     if (q) {
       bins.filter(b => has(b.code, b.zone, b.rack, b.warehouseName)).slice(0, 5)
-        .forEach(b => hits.push({ badge: 'WMS Bin', label: b.code, sub: (b.warehouseName || '') + ' • Z:' + (b.zone || '-'), route: 'wms' }));
+        .forEach(b => hits.push({ badge: 'WMS Bin', label: b.code, sub: (b.warehouseName || '') + ' • Z:' + (b.zone || '-'), route: 'wms-bins' }));
       products.filter(p => has(p.sku, p.name, p.barcode)).slice(0, 5)
         .forEach(p => hits.push({ badge: 'Product', label: p.name, sub: (p.sku || '') + ' • ' + Utils.formatMoney(p.price), route: 'products' }));
       serials.filter(s => has(s.serialNo, s.batchNo, s.productName)).slice(0, 5)
@@ -677,6 +753,7 @@ function bindTopbarAndPWA() {
         if (icon) icon.classList.add('fa-spin');
         await DB.forceSyncAll();
         await syncBrandAndCurrencies();
+        await refreshWmsBadges();
         await navigate(currentRoute);
         Utils.toast('Synced latest data from Cloud!');
       } catch (err) {
@@ -743,6 +820,7 @@ async function startApp(employee) {
   updateSidebarUserDisplay(window.ERP.currentEmployee);
   await syncBrandAndCurrencies();
   bindTopbarAndPWA();
+  await refreshWmsBadges();
 
   const firstRoute = hasPerm('dashboard')
     ? 'dashboard'
