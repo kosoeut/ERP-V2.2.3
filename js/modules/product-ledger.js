@@ -606,7 +606,7 @@ export async function renderProductLedger(container) {
                   <td>${r.source}</td>
                   <td style="font-family:monospace;">${r.refNo}</td>
                   <td>${r.warehouseName}</td>
-                  <td>${r.party \vert{}\vert{} ''}${r.note ? ` — ${r.note}` : ''}</td>
+                  <td>${r.party || ''}${r.note ? ` — ${r.note}` : ''}</td>
                   <td style="text-align:right;color:#047857;font-weight:700;">${r.inQty > 0 ? '+' + r.inQty : '-'}</td>
                   <td style="text-align:right;color:#dc2626;font-weight:700;">${r.outQty > 0 ? '-' + r.outQty : '-'}</td>
                   <td style="text-align:right;font-weight:800;">${r.balance.toLocaleString()}</td>
