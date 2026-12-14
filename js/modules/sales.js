@@ -552,7 +552,7 @@ export async function renderSales(container) {
 
   const openSalesOrderModal = (existing = null, preloadedItems = null, preloadedNote = '') => {
     const defWh = BranchGuard.getDefaultWarehouseId(allWarehouses);
-    const defaultDelNow = existing ? undefined : 0; // Default to WMS Outbound queue for new SOs
+    const defaultDelNow = existing ? undefined : 0;
     const initItems = existing
       ? (existing.items || []).map(i => ({ ...i, deliverNowQty: i.deliveredQty !== undefined ? Number(i.deliveredQty) : Number(i.qty || 0) }))
       : (preloadedItems || (products[0] ? [{ productId: products[0].id, warehouseId: defWh, qty: 1, deliverNowQty: 0, price: products[0].price, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }] : [])).map(i => ({ ...i, deliverNowQty: defaultDelNow !== undefined ? defaultDelNow : (i.deliverNowQty ?? 0) }));
@@ -949,6 +949,8 @@ export async function renderSales(container) {
           const l = validLines[idx], prod = products.find(p => p.id === l.productId), wh = warehouses.find(w => w.id === l.warehouseId);
           BranchGuard.assertWarehouseAccess(l.warehouseId);
           const delQty = Math.min(Number(l.qty), Math.max(0, Number(l.deliverNowQty || 0)));
+          const gross = Number(l.qty) * Number(l.price || 0);
+          const discAmt = Utils.calcDiscount(gross, l.discVal, l.discType);
           let lineCogs = 0, unitCost = Number(prod?.cost || 0);
           if (delQty > 0) {
             const fRes = await FIFO.consume({ productId: l.productId, warehouseId: l.warehouseId, qty: delQty, fallbackCost: unitCost });
@@ -956,11 +958,11 @@ export async function renderSales(container) {
             dispatchBatchItems.push({ lineIndex: idx, productId: l.productId, sku: prod?.sku || '', name: prod?.name || '', warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId, qty: delQty, cost: unitCost });
             await WMSEngine.logMovement({
               type: 'OUT', date, warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId,
-              product: prod || { id: l.productId, name: l.name }, qty: delQty,
+              product: prod || { id: l.productId, name: l.name, sku: prod?.sku || '' }, qty: delQty,
               refType: 'SO', refDocNo: `${invoiceNo} (${delNo})`, note: soNote || `Sold to ${cust?.name || 'Walk-in'}`
             });
           }
-          enrichedItems.push({ ...l, qty: Number(l.qty), deliveredQty: delQty, price: Number(l.price || 0), sku: prod?.sku || '', name: prod?.name || '', warehouseName: wh?.name || l.warehouseId, cost: unitCost, fifoLineCost: lineCogs });
+          enrichedItems.push({ ...l, qty: Number(l.qty), deliveredQty: delQty, price: Number(l.price || 0), discAmt, sku: prod?.sku || '', name: prod?.name || '', warehouseName: wh?.name || l.warehouseId, cost: unitCost, fifoLineCost: lineCogs });
         }
         await adjustStock(enrichedItems, -1);
 
@@ -1113,13 +1115,42 @@ export async function renderSales(container) {
 export function printSalesInvoice(sale, settings) {
   if (!sale) return;
   const f = getFulfillmentStats(sale.items || []);
+  const hasAnyDisc = f.normalized.some(i => Number(i.discAmt || 0) > 0) || Number(sale.totalLineDisc || 0) > 0;
+  const totalLineDiscSum = f.normalized.reduce((a, i) => a + Number(i.discAmt || 0), 0) || Number(sale.totalLineDisc || 0);
+
   Utils.printDocument({
     title: 'SALES INVOICE', docNo: sale.invoiceNo, date: sale.date, dueDate: sale.dueDate,
-    statusBadge: `${(sale.paymentStatus || 'PAID').toUpperCase()} • ${(sale.orderStage || f.status).toUpperCase()} (${f.delivered}/${f.ordered})`,
+    statusBadge: (sale.paymentStatus || 'PAID').toUpperCase(),
     partyTitle: 'Bill To', partyName: sale.customerName,
-    partyMeta: `Delivery: ${sale.deliveryMethod || 'Self-Pickup'}${sale.deliveryAddress ? '<br/>' + Utils.nl2br(sale.deliveryAddress) : ''}<br/>Payment: ${sale.paymentMethod}${Number(sale.pointsEarned || 0) > 0 ? ` | Points Earned: +${sale.pointsEarned} pts` : ''}`,
-    bodyHTML: `<table><thead><tr><th>Item</th><th>Loc</th><th style="text-align:right;">Ord</th><th style="text-align:right;">Del</th><th style="text-align:right;">Left</th><th style="text-align:right;">Price</th><th style="text-align:right;">Net</th></tr></thead><tbody>${f.normalized.map(i => `<tr><td><strong>${i.name}</strong></td><td>${i.warehouseName || '-'}</td><td style="text-align:right;">${i.qty}</td><td style="text-align:right;">${i.deliveredQty}</td><td style="text-align:right;">${Math.max(0, i.qty - i.deliveredQty)}</td><td style="text-align:right;">${Utils.formatMoney(i.price)}</td><td style="text-align:right;font-weight:700;">${Utils.formatMoney(Math.max(0, (i.qty * Number(i.price)) - Number(i.discAmt || 0)))}</td></tr>`).join('')}</tbody></table>`,
-    totalsHTML: `<div>Subtotal: <strong>${Utils.formatMoney(sale.subtotal)}</strong></div>${sale.voucherDiscAmt > 0 ? `<div>Voucher Disc: -${Utils.formatMoney(sale.voucherDiscAmt)}</div>` : ''}${Number(sale.pointsDiscount || 0) > 0 ? `<div>Points Used (-${sale.pointsRedeemed} pts): -${Utils.formatMoney(sale.pointsDiscount)}</div>` : ''}<div>Tax: ${Utils.formatMoney(sale.tax || 0)}</div><div style="font-size:15px;font-weight:800;margin-top:6px;border-top:2px solid #0f172a;padding-top:4px;">TOTAL: ${Utils.formatMoney(sale.grandTotal)}</div><div>Paid: ${Utils.formatMoney(sale.paidAmount || 0)}</div>${sale.dueAmount > 0 ? `<div style="font-weight:800;color:#b91c1c;">DUE: ${Utils.formatMoney(sale.dueAmount)}</div>` : ''}`,
+    partyMeta: `${sale.deliveryAddress ? Utils.nl2br(sale.deliveryAddress) + '<br/>' : ''}Payment: ${sale.paymentMethod}${Number(sale.pointsEarned || 0) > 0 ? ` | Points Earned: +${sale.pointsEarned} pts` : ''}`,
+    bodyHTML: `<table style="table-layout:fixed;width:100%;">
+      <thead>
+        <tr>
+          <th style="width:42%;">Item</th>
+          <th style="text-align:right;width:11%;">Qty</th>
+          <th style="text-align:right;width:15%;">Price</th>
+          <th style="text-align:right;width:15%;">Disc</th>
+          <th style="text-align:right;width:17%;">Net</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${f.normalized.map(i => {
+          const dAmt = Number(i.discAmt || 0);
+          const net = Math.max(0, (i.qty * Number(i.price)) - dAmt);
+          return `<tr>
+            <td style="word-break:break-word;overflow-wrap:anywhere;">
+              <div style="font-weight:700;color:#0f172a;">${i.name}</div>
+              ${i.sku ? `<div style="font-size:10px;color:#94a3b8;font-family:monospace;margin-top:1px;">SKU: ${i.sku}</div>` : ''}
+            </td>
+            <td style="text-align:right;font-weight:700;">${i.qty}</td>
+            <td style="text-align:right;">${Utils.formatMoney(i.price)}</td>
+            <td style="text-align:right;color:${dAmt > 0 ? '#047857' : '#94a3b8'};">${dAmt > 0 ? '-' + Utils.formatMoney(dAmt) : '-'}</td>
+            <td style="text-align:right;font-weight:700;">${Utils.formatMoney(net)}</td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>`,
+    totalsHTML: `<div>Subtotal: <strong>${Utils.formatMoney(sale.subtotal)}</strong></div>${hasAnyDisc ? `<div style="color:#047857;">Line Disc: -${Utils.formatMoney(totalLineDiscSum)}</div>` : ''}${sale.tierDisc > 0 ? `<div style="color:#047857;">Tier Disc: -${Utils.formatMoney(sale.tierDisc)}</div>` : ''}${sale.voucherDiscAmt > 0 ? `<div style="color:#047857;">Voucher Disc: -${Utils.formatMoney(sale.voucherDiscAmt)}</div>` : ''}${sale.promoDisc > 0 ? `<div style="color:#6d28d9;">Promo Disc: -${Utils.formatMoney(sale.promoDisc)}</div>` : ''}${Number(sale.pointsDiscount || 0) > 0 ? `<div>Points Used (-${sale.pointsRedeemed} pts): -${Utils.formatMoney(sale.pointsDiscount)}</div>` : ''}<div>Tax: ${Utils.formatMoney(sale.tax || 0)}</div>${sale.deliveryFee > 0 ? `<div>Delivery: ${Utils.formatMoney(sale.deliveryFee)}</div>` : ''}<div style="font-size:15px;font-weight:800;margin-top:6px;border-top:2px solid #0f172a;padding-top:4px;">TOTAL: ${Utils.formatMoney(sale.grandTotal)}</div><div>Paid: ${Utils.formatMoney(sale.paidAmount || 0)}</div>${sale.dueAmount > 0 ? `<div style="font-weight:800;color:#b91c1c;">DUE: ${Utils.formatMoney(sale.dueAmount)}</div>` : ''}`,
     settings
   });
 }
