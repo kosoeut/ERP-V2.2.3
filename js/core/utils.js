@@ -31,7 +31,14 @@ function injectDocPageStyle(pc = {}, isThermal = false) {
   const mb = Number(pc.marginBottomMm ?? 8);
   const ml = Number(pc.marginLeftMm ?? 10);
 
-  styleEl.textContent = `@media print { @page { size: ${pageSize}; margin: ${mt}mm ${mr}mm ${mb}mm ${ml}mm; } }`;
+  styleEl.textContent = `
+    @media print {
+      @page { size: ${pageSize}; margin: ${mt}mm ${mr}mm ${mb}mm ${ml}mm; }
+      #print-area table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+      #print-area th, #print-area td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+      #print-area th { background: #f8fafc; font-weight: 700; }
+    }
+  `;
 }
 
 export const Utils = {
@@ -278,7 +285,6 @@ export const Utils = {
         ? `<div style="border-bottom:${linePx}px solid ${accent}; margin:10px 0 12px 0;"></div>`
         : `<div style="height:10px;"></div>`;
 
-      // 1. TOP LETTERHEAD ONLY (Free-form & clean — no invoice info mixed in)
       let letterheadBlock = '';
       if (lhMode === 'preprinted') {
         letterheadBlock = `<div style="height:${blankTopMm}mm;"></div>`;
@@ -303,7 +309,6 @@ export const Utils = {
           </div>`;
       }
 
-      // 2. BELOW DIVIDER LINE: Bill To (Left) + Invoice Information (Right)
       area.innerHTML = `
         <div class="print-a4" style="font-size:${fontSize}px; padding:0;">
           ${letterheadBlock}
