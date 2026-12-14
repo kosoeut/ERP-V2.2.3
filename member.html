@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <title>Member Rewards App</title>
+  <link rel="manifest" href="member-manifest.json" />
+  <meta name="theme-color" content="#1d4ed8" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Myanmar:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+
+  <style>
+    html, body {
+      font-family: 'Inter', 'Noto Sans Myanmar', sans-serif;
+      overscroll-behavior-y: contain;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .member-card-bg {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 55%, #2563eb 100%);
+    }
+    .tier-bronze { background: linear-gradient(135deg, #78350f 0%, #b45309 60%, #d97706 100%); }
+    .tier-silver { background: linear-gradient(135deg, #1e293b 0%, #475569 60%, #64748b 100%); }
+    .tier-gold { background: linear-gradient(135deg, #713f12 0%, #a16207 55%, #eab308 100%); }
+    .tier-platinum { background: linear-gradient(135deg, #1e1b4b 0%, #4338ca 55%, #7c3aed 100%); }
+    input { font-size: 16px !important; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen antialiased">
+
+  <!-- Login Screen -->
+  <div id="m-login-view" class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-b from-slate-900 via-blue-950 to-slate-900">
+    <div class="w-full max-w-sm bg-white rounded-3xl shadow-2xl p-6 space-y-5">
+      <div class="text-center">
+        <div id="m-login-logo" class="w-16 h-16 mx-auto mb-3 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center overflow-hidden p-1.5">
+          <i class="fa-solid fa-crown text-blue-600 text-2xl"></i>
+        </div>
+        <h1 id="m-login-brand" class="text-lg font-extrabold text-slate-900">SmartBiz Member</h1>
+        <p id="m-login-sub" class="text-xs text-slate-500 mt-0.5">Loyalty Points &amp; Member Status</p>
+      </div>
+
+      <div id="m-login-err" class="hidden p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold"></div>
+
+      <form id="m-login-form" class="space-y-3.5">
+        <div>
+          <label class="text-xs font-bold text-slate-600 block mb-1" data-i18n="phone_or_code">Phone Number or Member Code</label>
+          <input id="m-inp-id" type="text" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-blue-600" placeholder="09xxxxxxxxx or MBR-123456" required />
+        </div>
+        <div>
+          <label class="text-xs font-bold text-slate-600 block mb-1" data-i18n="pin_label">Member PIN (Default: Last 4 digits of phone)</label>
+          <input id="m-inp-pin" type="password" inputmode="numeric" maxlength="8" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-blue-600" placeholder="••••" required />
+        </div>
+        <button id="m-login-btn" type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl text-sm shadow-md transition flex items-center justify-center gap-2">
+          <i class="fa-solid fa-right-to-bracket"></i>
+          <span data-i18n="sign_in">Check My Member Status</span>
+        </button>
+      </form>
+
+      <div class="flex justify-between items-center pt-2 border-t text-xs">
+        <button id="m-login-lang" type="button" class="text-slate-600 font-semibold hover:text-blue-600">မြန်မာ / EN</button>
+        <button id="m-login-install" type="button" class="hidden text-blue-600 font-bold"><i class="fa-solid fa-download mr-1"></i>Install App</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Member App Shell -->
+  <div id="m-app-view" class="hidden max-w-md mx-auto min-h-screen flex flex-col bg-slate-100 pb-20">
+    <!-- Top Bar -->
+    <header class="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div id="m-top-logo" class="w-9 h-9 rounded-xl bg-blue-50 border flex items-center justify-center overflow-hidden p-1 shrink-0">
+          <i class="fa-solid fa-crown text-blue-600"></i>
+        </div>
+        <div class="min-w-0">
+          <div id="m-top-brand" class="font-extrabold text-sm text-slate-900 truncate">SmartBiz Member</div>
+          <div id="m-top-tier-sub" class="text-[11px] text-slate-500 truncate">Rewards Portal</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="m-btn-install" type="button" class="hidden px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 text-xs font-bold border border-blue-200" title="Install App">
+          <i class="fa-solid fa-download"></i>
+        </button>
+        <button id="m-btn-refresh" type="button" class="p-2 rounded-lg text-slate-600 hover:bg-slate-100" title="Refresh">
+          <i class="fa-solid fa-arrows-rotate"></i>
+        </button>
+        <button id="m-btn-lang" type="button" class="px-2 py-1 rounded-lg border text-xs font-bold text-slate-700">MY</button>
+        <button id="m-btn-logout" type="button" class="p-2 rounded-lg text-rose-600 hover:bg-rose-50" title="Sign Out">
+          <i class="fa-solid fa-right-from-bracket"></i>
+        </button>
+      </div>
+    </header>
+
+    <!-- Tab Panels -->
+    <main class="flex-1 p-4 space-y-4">
+      <!-- TAB 1: MEMBER CARD & STATUS -->
+      <section id="tab-home" class="space-y-4">
+        <div id="m-card-box" class="member-card-bg text-white rounded-3xl p-5 shadow-xl relative overflow-hidden">
+          <div class="flex justify-between items-start gap-2">
+            <div>
+              <div class="text-[10px] uppercase tracking-widest opacity-80 font-semibold" data-i18n="member_card">DIGITAL MEMBER CARD</div>
+              <h2 id="m-name" class="text-lg font-extrabold mt-0.5">-</h2>
+              <div id="m-phone" class="text-xs opacity-85">-</div>
+            </div>
+            <span id="m-tier-badge" class="px-3 py-1 rounded-full bg-white/20 backdrop-blur text-xs font-extrabold border border-white/30">Bronze</span>
+          </div>
+
+          <div class="mt-5 flex items-end justify-between gap-3">
+            <div>
+              <div class="text-[11px] opacity-80" data-i18n="avail_points">Available Points</div>
+              <div class="flex items-baseline gap-1.5">
+                <span id="m-pts" class="text-3xl font-extrabold tracking-tight">0</span>
+                <span class="text-xs font-semibold opacity-90">PTS</span>
+              </div>
+              <div id="m-pts-val" class="text-xs font-semibold text-amber-200 mt-0.5">Worth 0 Ks</div>
+            </div>
+            <div class="text-right">
+              <div class="text-[10px] opacity-75">Member ID</div>
+              <div id="m-code" class="font-mono font-bold text-sm tracking-wider">MBR-000000</div>
+              <div id="m-mult" class="text-[10px] bg-white/15 px-2 py-0.5 rounded-full inline-block mt-1">1x Earn Rate</div>
+            </div>
+          </div>
+
+          <div class="mt-4 pt-3 border-t border-white/20">
+            <div class="flex justify-between text-[11px] mb-1">
+              <span id="m-tier-prog-lbl">Tier Progress</span>
+              <span id="m-tier-prog-pct" class="font-bold">0%</span>
+            </div>
+            <div class="w-full h-2 bg-black/25 rounded-full overflow-hidden">
+              <div id="m-tier-prog-bar" class="h-full bg-amber-300 rounded-full transition-all" style="width:0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scannable QR + Barcode Card -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 text-center shadow-xs space-y-2.5">
+          <div class="text-xs font-bold text-slate-600" data-i18n="scan_at_counter">Show this QR / Barcode at counter to earn or redeem points</div>
+          <div id="m-qrcode" class="mx-auto w-36 h-36 flex items-center justify-center p-2 bg-white border rounded-xl"></div>
+          <svg id="m-barcode" class="mx-auto max-w-full"></svg>
+        </div>
+
+        <!-- Quick Stats -->
+        <div class="grid grid-cols-2 gap-3">
+          <div class="bg-white rounded-2xl border border-slate-200 p-3.5">
+            <div class="text-[11px] text-slate-500 font-semibold" data-i18n="lifetime_pts">Lifetime Points</div>
+            <div id="m-life-pts" class="text-lg font-extrabold text-indigo-600 mt-0.5">0</div>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200 p-3.5">
+            <div class="text-[11px] text-slate-500 font-semibold" data-i18n="total_spend">Total Spend</div>
+            <div id="m-life-spend" class="text-lg font-extrabold text-emerald-600 mt-0.5">0 Ks</div>
+          </div>
+        </div>
+
+        <!-- Rules Info -->
+        <div id="m-rules-box" class="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 text-xs text-blue-900 space-y-1"></div>
+      </section>
+
+      <!-- TAB 2: ACTIVE PROMOTIONS -->
+      <section id="tab-promos" class="hidden space-y-3">
+        <h3 class="font-extrabold text-sm text-slate-800 px-1" data-i18n="active_promos">Active Member &amp; Points Promotions</h3>
+        <div id="m-promos-list" class="space-y-3"></div>
+      </section>
+
+      <!-- TAB 3: POINTS & PURCHASE HISTORY -->
+      <section id="tab-history" class="hidden space-y-4">
+        <div class="flex gap-2 bg-white p-1.5 rounded-xl border">
+          <button id="m-hist-pts-btn" type="button" class="flex-1 py-2 rounded-lg text-xs font-bold bg-blue-600 text-white">Points Ledger</button>
+          <button id="m-hist-ord-btn" type="button" class="flex-1 py-2 rounded-lg text-xs font-bold text-slate-600">Purchase History</button>
+        </div>
+        <div id="m-hist-list" class="space-y-2.5"></div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation -->
+    <nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid grid-cols-3 py-2 px-2 z-30 shadow-lg">
+      <button type="button" data-mtab="home" class="m-nav-btn flex flex-col items-center text-blue-600 font-bold text-[11px] py-1">
+        <i class="fa-solid fa-id-card text-base mb-0.5"></i>
+        <span data-i18n="nav_card">My Card</span>
+      </button>
+      <button type="button" data-mtab="promos" class="m-nav-btn flex flex-col items-center text-slate-500 font-semibold text-[11px] py-1">
+        <i class="fa-solid fa-gift text-base mb-0.5"></i>
+        <span data-i18n="nav_promos">Promotions</span>
+      </button>
+      <button type="button" data-mtab="history" class="m-nav-btn flex flex-col items-center text-slate-500 font-semibold text-[11px] py-1">
+        <i class="fa-solid fa-clock-rotate-left text-base mb-0.5"></i>
+        <span data-i18n="nav_history">History</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="toast-container" class="fixed top-4 right-4 z-50 space-y-2"></div>
+
+  <script type="module">
+    import { DB } from './js/core/db.js';
+    import { Utils } from './js/core/utils.js';
+    import { LoyaltyEngine } from './js/core/loyalty-engine.js';
+
+    const SESSION_KEY = 'smartbiz_member_session_v22';
+    const LANG_KEY = 'smartbiz_member_lang';
+    let lang = localStorage.getItem(LANG_KEY) || 'my';
+    let deferredPrompt = null;
+    let activeTab = 'home';
+    let histMode = 'pts';
+    let currentMember = null;
+    let appSettings = {};
+    let allPromos = [];
+    let allLedger = [];
+    let allSales = [];
+
+    const DICT = {
+      en: {
+        phone_or_code: 'Phone Number or Member Code',
+        pin_label: 'Member PIN (Default: Last 4 digits of phone)',
+        sign_in: 'Check My Member Status',
+        member_card: 'DIGITAL MEMBER CARD',
+        avail_points: 'Available Points',
+        scan_at_counter: 'Show this QR / Barcode at counter to earn or redeem points',
+        lifetime_pts: 'Lifetime Points',
+        total_spend: 'Total Spend',
+        active_promos: 'Active Member & Points Promotions',
+        nav_card: 'My Card',
+        nav_promos: 'Promotions',
+        nav_history: 'History'
+      },
+      my: {
+        phone_or_code: 'ဖုန်းနံပါတ် (သို့) Member Code',
+        pin_label: 'Member PIN (မူလ - ဖုန်းနံပါတ်နောက်ဆုံး ၄ လုံး)',
+        sign_in: 'Member Status ကြည့်မည်',
+        member_card: 'ဒစ်ဂျစ်တယ် မန်ဘာကတ်',
+        avail_points: 'လက်ကျန် Points',
+        scan_at_counter: 'ကောင်တာတွင် ဈေးဝယ်/Points သုံးသည့်အခါ ဤ QR / Barcode ကို ပြပါ',
+        lifetime_pts: 'စုစုပေါင်းရရှိပြီး Points',
+        total_spend: 'စုစုပေါင်း ဝယ်ယူမှု',
+        active_promos: 'လက်ရှိ Member နှင့် Points ပရိုမိုးရှင်းများ',
+        nav_card: 'မန်ဘာကတ်',
+        nav_promos: 'ပရိုမိုးရှင်း',
+        nav_history: 'မှတ်တမ်း'
+      }
+    };
+
+    function applyI18n() {
+      document.querySelectorAll('[data-i18n]').forEach(el => {
+        const k = el.dataset.i18n;
+        if (DICT[lang]?.[k]) el.textContent = DICT[lang][k];
+      });
+      const b1 = document.getElementById('m-btn-lang');
+      if (b1) b1.textContent = lang === 'my' ? 'EN' : 'MY';
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      document.getElementById('m-btn-install')?.classList.remove('hidden');
+      document.getElementById('m-login-install')?.classList.remove('hidden');
+    });
+
+    async function triggerInstall() {
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        await deferredPrompt.userChoice;
+        deferredPrompt = null;
+        document.getElementById('m-btn-install')?.classList.add('hidden');
+        document.getElementById('m-login-install')?.classList.add('hidden');
+      } else {
+        Utils.toast('Browser Menu -> Add to Home Screen ကို နှိပ်၍ ဖုန်းထဲ App အဖြစ် ထည့်သွင်းနိုင်ပါသည်။', 'info');
+      }
+    }
+
+    document.getElementById('m-btn-install').onclick = triggerInstall;
+    document.getElementById('m-login-install').onclick = triggerInstall;
+
+    function normPhone(s) {
+      return String(s || '').replace(/\D/g, '');
+    }
+
+    function applyBrand(settings) {
+      const name = settings?.companyName || 'SmartBiz Member';
+      document.title = `${name} — Member App`;
+      document.getElementById('m-login-brand').textContent = name;
+      document.getElementById('m-top-brand').textContent = name;
+      if (settings?.logoUrl) {
+        const img = `<img src="${settings.logoUrl}" class="w-full h-full object-contain" alt="Logo" />`;
+        document.getElementById('m-login-logo').innerHTML = img;
+        document.getElementById('m-top-logo').innerHTML = img;
+      }
+    }
+
+    function renderMemberData() {
+      if (!currentMember) return;
+      const cfg = LoyaltyEngine.getConfig(appSettings);
+      const m = LoyaltyEngine.ensureMemberFields(currentMember, cfg);
+      const tier = LoyaltyEngine.resolveTier(m.lifetimePoints, cfg);
+
+      const cardBox = document.getElementById('m-card-box');
+      cardBox.classList.remove('member-card-bg', 'tier-bronze', 'tier-silver', 'tier-gold', 'tier-platinum');
+      const tKey = String(tier.name || 'bronze').toLowerCase();
+      cardBox.classList.add(tKey.includes('plat') ? 'tier-platinum' : tKey.includes('gold') ? 'tier-gold' : tKey.includes('silv') ? 'tier-silver' : 'tier-bronze');
+
+      document.getElementById('m-name').textContent = m.name || '-';
+      document.getElementById('m-phone').textContent = m.phone || m.email || '';
+      document.getElementById('m-tier-badge').textContent = `${tier.name} Member`;
+      document.getElementById('m-top-tier-sub').textContent = `${m.memberCode} • ${tier.name}`;
+      document.getElementById('m-pts').textContent = Number(m.pointsBalance || 0).toLocaleString();
+      document.getElementById('m-pts-val').textContent = `Redeem Value: ${Utils.formatMoney(m.pointsBalance * cfg.pointValue)}`;
+      document.getElementById('m-code').textContent = m.memberCode;
+      document.getElementById('m-mult').textContent = `${tier.multiplier}x Points Rate`;
+      document.getElementById('m-life-pts').textContent = Number(m.lifetimePoints || 0).toLocaleString();
+      document.getElementById('m-life-spend').textContent = Utils.formatMoney(m.lifetimeSpend || 0);
+
+      if (tier.nextTierName) {
+        const nextObj = cfg.tiers.find(x => x.name === tier.nextTierName);
+        const startPts = Number(tier.minPoints || 0);
+        const endPts = Number(nextObj?.minPoints || startPts + 100);
+        const pct = Math.min(100, Math.max(0, Math.round(((m.lifetimePoints - startPts) / Math.max(1, endPts - startPts)) * 100)));
+        document.getElementById('m-tier-prog-lbl').textContent = `${tier.pointsToNext.toLocaleString()} pts to ${tier.nextTierName}`;
+        document.getElementById('m-tier-prog-pct').textContent = `${pct}%`;
+        document.getElementById('m-tier-prog-bar').style.width = `${pct}%`;
+      } else {
+        document.getElementById('m-tier-prog-lbl').textContent = 'Top Tier Unlocked!';
+        document.getElementById('m-tier-prog-pct').textContent = '100%';
+        document.getElementById('m-tier-prog-bar').style.width = '100%';
+      }
+
+      // Render QR + Barcode
+      const qrBox = document.getElementById('m-qrcode');
+      qrBox.innerHTML = '';
+      if (window.QRCode) {
+        new QRCode(qrBox, { text: m.memberCode, width: 124, height: 124, colorDark: '#0f172a', colorLight: '#ffffff' });
+      }
+      if (window.JsBarcode) {
+        try {
+          JsBarcode('#m-barcode', m.memberCode, { format: 'CODE128', width: 1.6, height: 38, fontSize: 11, margin: 2 });
+        } catch (_) {}
+      }
+
+      // Rules Box
+      document.getElementById('m-rules-box').innerHTML = `
+        <div class="font-extrabold text-blue-950"><i class="fa-solid fa-circle-info mr-1"></i>How Points Work</div>
+        <div>• Earn <strong>${cfg.earnPoints} pt</strong> for every <strong>${Utils.formatMoney(cfg.earnPerAmount)}</strong> spent (×${tier.multiplier} for ${tier.name})</div>
+        <div>• Redeem <strong>1 pt = ${Utils.formatMoney(cfg.pointValue)}</strong> discount (Min ${cfg.minRedeemPoints} pts, up to ${cfg.maxRedeemPct}% of bill)</div>
+      `;
+
+      renderPromos(tier.name);
+      renderHistory();
+    }
+
+    function renderPromos(memberTierName) {
+      const today = Utils.today();
+      const active = (allPromos || []).filter(p => LoyaltyEngine.isPromoValidOnDate(p, today));
+      const wrap = document.getElementById('m-promos-list');
+
+      if (!active.length) {
+        wrap.innerHTML = `<div class="bg-white rounded-2xl border p-8 text-center text-xs text-slate-400">No active promotions right now. Check back soon!</div>`;
+        return;
+      }
+
+      wrap.innerHTML = active.map(p => {
+        const mult = Number(p.pointsMultiplier || 1);
+        const bonus = Number(p.bonusPoints || 0);
+        const discText = Number(p.value || 0) > 0
+          ? (p.type === 'percent' ? `${p.value}% OFF` : `${Utils.formatMoney(p.value)} OFF`)
+          : '';
+        const tierMatch = !p.targetTier || p.targetTier.toLowerCase() === String(memberTierName || '').toLowerCase();
+        return `
+          <div class="bg-white rounded-2xl border ${tierMatch ? 'border-blue-200' : 'border-slate-200 opacity-75'} p-4 shadow-xs space-y-2">
+            <div class="flex justify-between items-start gap-2">
+              <div>
+                <span class="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-purple-100 text-purple-700">${p.code}</span>
+                <h4 class="font-extrabold text-sm text-slate-900 mt-1">${p.name}</h4>
+              </div>
+              ${p.targetTier ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${p.targetTier} Only</span>` : ''}
+            </div>
+            <div class="flex flex-wrap gap-1.5 text-[11px] font-bold">
+              ${discText ? `<span class="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-700">${discText}</span>` : ''}
+              ${mult > 1 ? `<span class="px-2 py-0.5 rounded-lg bg-blue-100 text-blue-700"><i class="fa-solid fa-bolt mr-1"></i>${mult}x Points</span>` : ''}
+              ${bonus > 0 ? `<span class="px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-700">+${bonus} Bonus Pts</span>` : ''}
+            </div>
+            <div class="text-[11px] text-slate-500 flex justify-between pt-1 border-t">
+              <span>Min Spend: ${Utils.formatMoney(p.minSpend || 0)}</span>
+              <span>Until ${p.endDate || 'Ongoing'}</span>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function renderHistory() {
+      const wrap = document.getElementById('m-hist-list');
+      const btnP = document.getElementById('m-hist-pts-btn');
+      const btnO = document.getElementById('m-hist-ord-btn');
+      btnP.className = histMode === 'pts' ? 'flex-1 py-2 rounded-lg text-xs font-bold bg-blue-600 text-white' : 'flex-1 py-2 rounded-lg text-xs font-bold text-slate-600';
+      btnO.className = histMode === 'ord' ? 'flex-1 py-2 rounded-lg text-xs font-bold bg-blue-600 text-white' : 'flex-1 py-2 rounded-lg text-xs font-bold text-slate-600';
+
+      if (histMode === 'pts') {
+        const myLogs = (allLedger || [])
+          .filter(x => x.customerId === currentMember.id)
+          .sort((a, b) => String(b.createdAt || b.date || '').localeCompare(String(a.createdAt || a.date || '')));
+        if (!myLogs.length) {
+          wrap.innerHTML = `<div class="bg-white rounded-2xl border p-8 text-center text-xs text-slate-400">No points transactions yet.</div>`;
+          return;
+        }
+        wrap.innerHTML = myLogs.map(l => {
+          const pts = Number(l.points || 0);
+          const isPos = pts >= 0;
+          return `
+            <div class="bg-white rounded-2xl border border-slate-200 p-3.5 flex justify-between items-center gap-3">
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-slate-800 truncate">${l.note || l.type}</div>
+                <div class="text-[10px] text-slate-400 mt-0.5">${l.date} • <span class="font-mono">${l.refNo || '-'}</span></div>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="text-sm font-extrabold ${isPos ? 'text-emerald-600' : 'text-rose-600'}">${isPos ? '+' : ''}${pts} pts</div>
+                <div class="text-[10px] text-slate-400">Bal: ${Number(l.balanceAfter || 0).toLocaleString()}</div>
+              </div>
+            </div>`;
+        }).join('');
+      } else {
+        const myOrders = (allSales || [])
+          .filter(s => s.customerId === currentMember.id)
+          .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+        if (!myOrders.length) {
+          wrap.innerHTML = `<div class="bg-white rounded-2xl border p-8 text-center text-xs text-slate-400">No purchases found yet.</div>`;
+          return;
+        }
+        wrap.innerHTML = myOrders.map(s => `
+          <div class="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-1.5">
+            <div class="flex justify-between items-center">
+              <span class="font-mono font-bold text-xs text-slate-800">${s.invoiceNo}</span>
+              <span class="text-[10px] text-slate-400">${s.date}</span>
+            </div>
+            <div class="flex justify-between items-center text-xs">
+              <span class="text-slate-500">${(s.items || []).length} item(s) • ${s.orderStage || s.deliveryStatus || 'Completed'}</span>
+              <strong class="text-blue-700">${Utils.formatMoney(s.grandTotal || 0)}</strong>
+            </div>
+            <div class="flex justify-between text-[11px] pt-1 border-t">
+              <span class="text-emerald-600 font-semibold">${Number(s.pointsEarned || 0) > 0 ? `+${s.pointsEarned} pts earned` : ''}</span>
+              <span class="text-rose-600 font-semibold">${Number(s.pointsRedeemed || 0) > 0 ? `-${s.pointsRedeemed} pts used` : ''}</span>
+            </div>
+          </div>`).join('');
+      }
+    }
+
+    function switchTab(tab) {
+      activeTab = tab;
+      ['home', 'promos', 'history'].forEach(t => {
+        document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== tab);
+      });
+      document.querySelectorAll('.m-nav-btn').forEach(btn => {
+        const isAct = btn.dataset.mtab === tab;
+        btn.className = `m-nav-btn flex flex-col items-center text-[11px] py-1 ${isAct ? 'text-blue-600 font-bold' : 'text-slate-500 font-semibold'}`;
+      });
+    }
+
+    async function loadPortalData(memberId, force = false) {
+      const [settingsList, customers, promos, ledger, sales] = await Promise.all([
+        DB.getAll('settings', force),
+        DB.getAll('customers', force),
+        DB.getAll('promotions', force),
+        DB.getAll('pointsLedger', force).catch(() => []),
+        DB.getAll('sales', force).catch(() => [])
+      ]);
+      appSettings = settingsList[0] || {};
+      if (Array.isArray(appSettings.currencies)) Utils.setCurrencies(appSettings.currencies, appSettings.baseCurrency || 'MMK');
+      applyBrand(appSettings);
+      allPromos = promos;
+      allLedger = ledger;
+      allSales = sales;
+
+      if (memberId) {
+        const hit = customers.find(c => c.id === memberId);
+        if (hit && hit.isMember !== false) {
+          currentMember = hit;
+          document.getElementById('m-login-view').classList.add('hidden');
+          document.getElementById('m-app-view').classList.remove('hidden');
+          renderMemberData();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    document.getElementById('m-login-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById('m-login-err');
+      errBox.classList.add('hidden');
+      const rawId = document.getElementById('m-inp-id').value.trim();
+      const rawPin = document.getElementById('m-inp-pin').value.trim();
+      const btn = document.getElementById('m-login-btn');
+
+      try {
+        btn.disabled = true;
+        const [settingsList, customers] = await Promise.all([
+          DB.getAll('settings', true),
+          DB.getAll('customers', true)
+        ]);
+        appSettings = settingsList[0] || {};
+        const cfg = LoyaltyEngine.getConfig(appSettings);
+        const qLower = rawId.toLowerCase();
+        const qDigits = normPhone(rawId);
+
+        const match = customers.find(c => {
+          if (c.isMember === false) return false;
+          const codeMatch = c.memberCode && String(c.memberCode).trim().toLowerCase() === qLower;
+          const phoneMatch = qDigits.length >= 6 && normPhone(c.phone) === qDigits;
+          return codeMatch || phoneMatch;
+        });
+
+        if (!match) {
+          errBox.textContent = 'Member account not found. Please check your Phone or Member Code.';
+          errBox.classList.remove('hidden');
+          return;
+        }
+
+        const expectedPin = String(match.memberPin || LoyaltyEngine.defaultPinFromPhone(match.phone));
+        if (rawPin !== expectedPin) {
+          errBox.textContent = 'Incorrect PIN. (Default PIN is the last 4 digits of your phone number)';
+          errBox.classList.remove('hidden');
+          return;
+        }
+
+        localStorage.setItem(SESSION_KEY, match.id);
+        await loadPortalData(match.id, false);
+        Utils.toast(`Welcome back, ${match.name}!`);
+      } catch (err) {
+        errBox.textContent = `Connection error: ${err.message}`;
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    document.querySelectorAll('.m-nav-btn').forEach(btn => {
+      btn.onclick = () => switchTab(btn.dataset.mtab);
+    });
+    document.getElementById('m-hist-pts-btn').onclick = () => { histMode = 'pts'; renderHistory(); };
+    document.getElementById('m-hist-ord-btn').onclick = () => { histMode = 'ord'; renderHistory(); };
+
+    const toggleLang = () => {
+      lang = lang === 'my' ? 'en' : 'my';
+      localStorage.setItem(LANG_KEY, lang);
+      applyI18n();
+    };
+    document.getElementById('m-btn-lang').onclick = toggleLang;
+    document.getElementById('m-login-lang').onclick = toggleLang;
+
+    document.getElementById('m-btn-refresh').onclick = async () => {
+      if (!currentMember) return;
+      const ico = document.querySelector('#m-btn-refresh i');
+      ico?.classList.add('fa-spin');
+      await loadPortalData(currentMember.id, true);
+      ico?.classList.remove('fa-spin');
+      Utils.toast('Points & status updated!');
+    };
+
+    document.getElementById('m-btn-logout').onclick = () => {
+      localStorage.removeItem(SESSION_KEY);
+      currentMember = null;
+      document.getElementById('m-app-view').classList.add('hidden');
+      document.getElementById('m-login-view').classList.remove('hidden');
+      document.getElementById('m-inp-pin').value = '';
+    };
+
+    document.addEventListener('DOMContentLoaded', async () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./member-sw.js').catch(() => {});
+      }
+      applyI18n();
+
+      const params = new URLSearchParams(window.location.search);
+      const urlCode = params.get('code') || params.get('phone');
+      if (urlCode) document.getElementById('m-inp-id').value = urlCode;
+
+      const savedId = localStorage.getItem(SESSION_KEY);
+      if (savedId) {
+        const ok = await loadPortalData(savedId, true);
+        if (!ok) localStorage.removeItem(SESSION_KEY);
+      } else {
+        const sList = await DB.getAll('settings').catch(() => []);
+        applyBrand(sList[0] || {});
+      }
+    });
+  </script>
+</body>
+</html>

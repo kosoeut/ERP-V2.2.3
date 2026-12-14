@@ -1,0 +1,23 @@
+{
+  "name": "SmartBiz Member Rewards",
+  "short_name": "Member App",
+  "description": "Check your membership tier, loyalty points balance, active promotions, and purchase history.",
+  "start_url": "./member.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#1d4ed8",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/3135/3135715.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/3135/3135715.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

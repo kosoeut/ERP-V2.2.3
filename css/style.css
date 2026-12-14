@@ -1,0 +1,239 @@
+:root {
+  --font-main: 'Inter', 'Noto Sans Myanmar', sans-serif;
+  --brand-primary: #2563eb;
+}
+
+html, body {
+  font-family: var(--font-main);
+  line-height: 1.55;
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+}
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Cards & KPI Cards */
+.card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.85rem;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.kpi-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.85rem;
+  padding: 0.9rem 1rem;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+.kpi-card.interactive { cursor: pointer; }
+.kpi-card.interactive:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.08);
+  transform: translateY(-1px);
+}
+.kpi-card.active-filter {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
+}
+
+/* Clickable Table Rows & Sortable Headers */
+.clickable-row { cursor: pointer; transition: background 0.12s; }
+.clickable-row:hover { background-color: #f8fafc; }
+
+th[data-sortable="1"] {
+  cursor: pointer;
+  user-select: none;
+}
+th[data-sortable="1"]:hover {
+  color: #1d4ed8;
+}
+
+/* Tabs */
+.tab-btn {
+  padding: 0.45rem 0.85rem;
+  border-radius: 0.5rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.tab-btn:hover { background: #f1f5f9; color: #0f172a; }
+.tab-btn.active { background: #2563eb !important; color: #ffffff !important; }
+
+/* Inputs: width uses :where() so Tailwind w-24/w-36/w-48 always win; border, padding & font-size stay uniform across all forms */
+:where(.input-field) {
+  width: 100%;
+}
+input.input-field, select.input-field, textarea.input-field, .input-field {
+  display: block;
+  border: 1px solid #cbd5e1 !important;
+  border-radius: 0.5rem;
+  padding: 0.42rem 0.65rem;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  background-color: #ffffff !important;
+  color: #0f172a;
+}
+input.input-field:focus, select.input-field:focus, textarea.input-field:focus, .input-field:focus {
+  outline: none;
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+}
+
+/* Line Item Inputs & Discount Combo */
+.disc-combo {
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+}
+.disc-combo > input { flex: 1; min-width: 60px; }
+.disc-combo > select { width: 64px !important; flex-shrink: 0; }
+
+.line-prod-select { min-width: 185px; }
+.line-wh-select { min-width: 135px; }
+.line-qty-input { width: 76px !important; text-align: center; }
+.line-price-input { width: 100px !important; text-align: right; }
+
+/* E-Signature Pad */
+.esign-pad {
+  background: #f8fafc;
+  border: 1.5px dashed #94a3b8;
+  border-radius: 0.75rem;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* Buttons */
+button.btn-primary, a.btn-primary, .btn-primary {
+  background-color: #2563eb !important;
+  color: #ffffff !important;
+  padding: 0.45rem 0.9rem;
+  border-radius: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  transition: background 0.15s;
+  white-space: nowrap;
+}
+button.btn-primary:hover, .btn-primary:hover { background-color: #1d4ed8 !important; }
+button.btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+
+button.btn-secondary, label.btn-secondary, .btn-secondary {
+  background-color: #f8fafc !important;
+  color: #334155 !important;
+  padding: 0.45rem 0.85rem;
+  border-radius: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border: 1px solid #cbd5e1 !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button.btn-secondary:hover, label.btn-secondary:hover, .btn-secondary:hover { background-color: #e2e8f0 !important; }
+
+button.btn-danger, .btn-danger {
+  background-color: #dc2626 !important;
+  color: #ffffff !important;
+  padding: 0.45rem 0.85rem;
+  border-radius: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button.btn-danger:hover, .btn-danger:hover { background-color: #b91c1c !important; }
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+/* Logos & Product Thumbs */
+.brand-logo-login { max-height: 68px; max-width: 210px; width: auto; height: auto; object-fit: contain; }
+.brand-logo-sidebar { width: 100%; height: 100%; object-fit: contain; background: #fff; padding: 3px; border-radius: 0.5rem; }
+.prod-thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 0.45rem; border: 1px solid #e2e8f0; background: #f8fafc; }
+
+/* === Desktop Sidebar Minimize / Icon-Rail Mode === */
+#sidebar {
+  transition: width 0.2s ease;
+}
+#sidebar.sidebar-minimized {
+  width: 72px !important;
+}
+#sidebar.sidebar-minimized .sb-hide-mini {
+  display: none !important;
+}
+#sidebar.sidebar-minimized #sidebar-logo-wrap {
+  width: 40px;
+  height: 40px;
+  border-radius: 0.75rem;
+}
+#sidebar.sidebar-minimized .sb-brand-row {
+  justify-content: center;
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+}
+#sidebar.sidebar-minimized [data-grp-toggle] {
+  justify-content: center;
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+}
+#sidebar.sidebar-minimized [data-grp-body] {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: none;
+}
+#sidebar.sidebar-minimized [data-route] {
+  justify-content: center;
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+}
+
+/* === Mobile-Friendly UI/UX === */
+@media (max-width: 768px) {
+  input.input-field, select.input-field, textarea.input-field, .input-field {
+    font-size: 16px !important;
+    min-height: 40px;
+  }
+
+  #modal-box {
+    width: 96vw !important;
+    max-width: 96vw !important;
+    max-height: 92vh !important;
+    border-radius: 1rem;
+  }
+
+  .btn-primary, .btn-secondary, .btn-danger {
+    min-height: 38px;
+    padding-left: 0.72rem;
+    padding-right: 0.72rem;
+  }
+
+  .kpi-card {
+    padding: 0.72rem 0.8rem;
+  }
+}
