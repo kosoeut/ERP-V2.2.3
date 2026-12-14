@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <title>Quick Stock Checker — SmartBiz ERP</title>
+  <link rel="manifest" href="stock-manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Myanmar:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <link rel="stylesheet" href="css/style.css" />
+  <style>
+    body { font-family: 'Inter', 'Noto Sans Myanmar', sans-serif; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .pill-btn { white-space: nowrap; padding: 0.35rem 0.75rem; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid #cbd5e1; background: #fff; color: #475569; transition: all 0.15s; }
+    .pill-btn.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 antialiased min-h-screen">
+
+  <!-- Login Overlay -->
+  <div id="auth-screen" class="fixed inset-0 z-[70] bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 border border-slate-200">
+      <div class="text-center mb-5">
+        <div id="auth-logo-wrap" class="w-16 h-16 mx-auto mb-2.5 rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-center overflow-hidden p-1.5">
+          <i class="fa-solid fa-magnifying-glass-chart text-blue-600 text-2xl"></i>
+        </div>
+        <h1 id="auth-company-name" class="text-lg font-extrabold text-slate-900">Quick Stock Checker</h1>
+        <p class="text-xs text-slate-500 mt-0.5">Sign in with your SmartBiz ERP account</p>
+      </div>
+
+      <div id="login-error" class="hidden mb-3 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold"></div>
+
+      <form id="login-form" class="space-y-3.5">
+        <div>
+          <label class="text-xs font-semibold text-slate-600 block mb-1">Email</label>
+          <input id="login-email" type="email" class="input-field" placeholder="Staff email" autocomplete="username" required />
+        </div>
+        <div>
+          <label class="text-xs font-semibold text-slate-600 block mb-1">Password</label>
+          <input id="login-password" type="password" class="input-field" placeholder="Password" autocomplete="current-password" required />
+        </div>
+        <button type="submit" class="btn-primary w-full justify-center py-2.5 text-sm">
+          <i class="fa-solid fa-right-to-bracket"></i> Sign In
+        </button>
+      </form>
+      <div class="mt-4 pt-3 border-t text-center">
+        <a href="./index.html" class="text-xs text-blue-600 font-semibold hover:underline"><i class="fa-solid fa-arrow-left mr-1"></i>Back to Full ERP</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Mobile Shell -->
+  <div id="app-shell" class="hidden max-w-2xl mx-auto min-h-screen flex flex-col pb-16">
+    <!-- Sticky Header -->
+    <header class="sticky top-0 z-30 bg-slate-900 text-white shadow-md">
+      <div class="px-3.5 py-2.5 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div id="hdr-logo" class="w-8 h-8 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center overflow-hidden shrink-0">
+            <i class="fa-solid fa-boxes-stacked text-blue-400 text-sm"></i>
+          </div>
+          <div class="min-w-0">
+            <div class="font-extrabold text-sm leading-tight truncate">Quick Stock Checker</div>
+            <div id="hdr-sub" class="text-[10px] text-slate-300 truncate">Loading...</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="btn-install-pwa" type="button" class="hidden px-2.5 h-8 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm" title="Install App">
+            <i class="fa-solid fa-download text-[10px]"></i>
+            <span>Install</span>
+          </button>
+          <button id="btn-sync" type="button" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-emerald-400" title="Sync Cloud">
+            <i class="fa-solid fa-arrows-rotate text-xs"></i>
+          </button>
+          <a href="./index.html" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200" title="Full ERP">
+            <i class="fa-solid fa-table-columns text-xs"></i>
+          </a>
+          <button id="btn-logout" type="button" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-rose-600/80 flex items-center justify-center text-rose-300" title="Sign Out">
+            <i class="fa-solid fa-right-from-bracket text-xs"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Search + Scan Bar -->
+      <div class="px-3.5 pb-3 flex gap-2">
+        <div class="relative flex-1">
+          <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+          <input id="qsc-search" type="search" class="w-full pl-8 pr-8 py-2 rounded-xl bg-white text-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Search Name, SKU, Barcode, Bin..." />
+          <button id="qsc-clear" type="button" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700">
+            <i class="fa-solid fa-circle-xmark"></i>
+          </button>
+        </div>
+        <button id="btn-scan" type="button" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 shadow-sm transition">
+          <i class="fa-solid fa-qrcode text-sm"></i>
+          <span>Scan</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Filter Strip -->
+    <div class="bg-white border-b border-slate-200 px-3.5 py-2.5 space-y-2">
+      <div id="wh-pills" class="flex gap-1.5 overflow-x-auto no-scrollbar"></div>
+      <div class="flex items-center justify-between gap-2">
+        <div id="status-pills" class="flex gap-1.5 overflow-x-auto no-scrollbar">
+          <button type="button" data-st="all" class="pill-btn active">All</button>
+          <button type="button" data-st="in" class="pill-btn">In Stock</button>
+          <button type="button" data-st="low" class="pill-btn">Low Stock</button>
+          <button type="button" data-st="out" class="pill-btn">Out of Stock</button>
+        </div>
+        <span id="qsc-count" class="text-[11px] font-bold text-slate-500 shrink-0">0 items</span>
+      </div>
+    </div>
+
+    <!-- Cards Feed -->
+    <main id="qsc-grid" class="p-3 space-y-2.5 flex-1"></main>
+
+    <!-- Load More Button -->
+    <div id="qsc-more-wrap" class="px-3 pb-4 hidden">
+      <button id="btn-load-more" type="button" class="w-full py-2.5 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50">
+        Load More Items
+      </button>
+    </div>
+  </div>
+
+  <!-- Item Detail Bottom/Center Modal -->
+  <div id="detail-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4">
+    <div class="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-4 py-3 border-b bg-slate-50 flex items-center justify-between">
+        <h3 id="dm-title" class="font-bold text-slate-800 text-sm truncate pr-2">Item Card</h3>
+        <button id="dm-close" type="button" class="w-8 h-8 rounded-lg hover:bg-slate-200 flex items-center justify-center text-slate-500">
+          <i class="fa-solid fa-xmark text-lg"></i>
+        </button>
+      </div>
+      <div id="dm-body" class="p-4 overflow-y-auto space-y-3 text-xs"></div>
+    </div>
+  </div>
+
+  <!-- QR / Barcode Scanner Modal -->
+  <div id="qr-scan-modal" class="fixed inset-0 z-[65] hidden items-center justify-center bg-black/80 p-3">
+    <div class="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl">
+      <div class="px-4 py-3 border-b bg-slate-50 flex justify-between items-center">
+        <h3 class="font-bold text-sm text-slate-800"><i class="fa-solid fa-qrcode text-blue-600 mr-1.5"></i>Scan QR / Barcode</h3>
+        <button id="qr-scan-close" type="button" class="w-8 h-8 rounded-lg hover:bg-slate-200 flex items-center justify-center text-slate-500">
+          <i class="fa-solid fa-xmark text-lg"></i>
+        </button>
+      </div>
+      <div class="p-3 space-y-3">
+        <div id="qsc-reader" class="w-full rounded-xl overflow-hidden bg-slate-900 min-h-[240px]"></div>
+        <p class="text-[11px] text-slate-500 text-center">Point camera at Product QR, Barcode, or Bin QR label</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="fixed top-4 right-4 z-[80] space-y-2"></div>
+
+  <script type="module">
+    import { DB } from './js/core/db.js';
+    import { Auth } from './js/core/auth.js';
+    import { BranchGuard } from './js/core/branch-guard.js';
+    import { StockControl } from './js/core/stock-control.js';
+    import { WMSEngine } from './js/core/wms-engine.js';
+    import { Utils } from './js/core/utils.js';
+
+    window.ERP = { currentEmployee: null };
+
+    let allProducts = [];
+    let warehouses = [];
+    let allBins = [];
+    let matrix = { byProduct: {} };
+    let settings = {};
+    let activeWhId = '';
+    let activeStatus = 'all';
+    let searchQ = '';
+    let visibleLimit = 40;
+    let html5Qr = null;
+    let deferredInstallPrompt = null;
+
+    const isStandalonePWA = () =>
+      window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+
+    function updateInstallBtn() {
+      const btn = document.getElementById('btn-install-pwa');
+      if (!btn) return;
+      if (isStandalonePWA()) {
+        btn.classList.add('hidden');
+        return;
+      }
+      btn.classList.remove('hidden');
+      btn.onclick = async () => {
+        if (deferredInstallPrompt) {
+          deferredInstallPrompt.prompt();
+          const choice = await deferredInstallPrompt.userChoice;
+          if (choice?.outcome === 'accepted') {
+            deferredInstallPrompt = null;
+            btn.classList.add('hidden');
+          }
+        } else {
+          Utils.toast('Browser Menu (⋮ သို့ Share) → Install App / Add to Home Screen ကို နှိပ်၍ ထည့်သွင်းနိုင်ပါသည်။', 'info');
+        }
+      };
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      updateInstallBtn();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      updateInstallBtn();
+      Utils.toast('Quick Stock Checker installed!');
+    });
+
+    const canViewCost = () => {
+      const e = window.ERP.currentEmployee;
+      return !e || (e.permissions || []).includes('all') || e.viewCostPrice === true;
+    };
+
+    async function loadData(forceCloud = false) {
+      if (forceCloud) await DB.forceSyncAll();
+      const [prods, allWhs, sales, purchases, bins, sets] = await Promise.all([
+        DB.getAll('products').catch(() => []),
+        DB.getAll('warehouses').catch(() => []),
+        DB.getAll('sales').catch(() => []),
+        DB.getAll('purchases').catch(() => []),
+        DB.getAll('warehouseBins').catch(() => []),
+        DB.getAll('settings').catch(() => [])
+      ]);
+
+      settings = sets[0] || {};
+      if (Array.isArray(settings.currencies) && settings.currencies.length) {
+        Utils.setCurrencies(settings.currencies, settings.baseCurrency || settings.currencies[0].code);
+      }
+      if (settings.companyName) {
+        document.getElementById('hdr-sub').textContent = `${settings.companyName} • ${window.ERP.currentEmployee?.name || 'Staff'}`;
+      }
+      if (settings.logoUrl) {
+        document.getElementById('hdr-logo').innerHTML = `<img src="${settings.logoUrl}" class="w-full h-full object-contain bg-white p-0.5" />`;
+      }
+
+      warehouses = BranchGuard.filterWarehouses ? BranchGuard.filterWarehouses(allWhs) : allWhs;
+      allProducts = prods;
+      allBins = bins;
+      matrix = StockControl.buildInventoryMatrix(prods, sales, purchases, allWhs);
+
+      if (warehouses.length === 1) activeWhId = warehouses[0].id;
+      renderWhPills();
+      renderCards();
+    }
+
+    function renderWhPills() {
+      const wrap = document.getElementById('wh-pills');
+      const pills = warehouses.length > 1
+        ? [{ id: '', name: 'All Locations' }, ...warehouses]
+        : warehouses;
+      wrap.innerHTML = pills.map(w => `
+        <button type="button" data-wh="${w.id}" class="pill-btn ${activeWhId === w.id ? 'active' : ''}">
+          ${w.id ? `<i class="fa-solid fa-warehouse mr-1 text-[10px]"></i>` : ''}${w.name}
+        </button>
+      `).join('');
+      wrap.querySelectorAll('[data-wh]').forEach(btn => {
+        btn.onclick = () => {
+          activeWhId = btn.dataset.wh;
+          visibleLimit = 40;
+          renderWhPills();
+          renderCards();
+        };
+      });
+    }
+
+    function getProductStockView(prod) {
+      const m = matrix.byProduct[prod.id];
+      if (activeWhId) {
+        const w = m?.byWarehouse?.[activeWhId] || { onHand: Number(prod.stock?.[activeWhId] || 0), reserved: 0, available: Number(prod.stock?.[activeWhId] || 0), incoming: 0 };
+        const bd = WMSEngine.getProductBinBreakdown(prod, activeWhId, allBins);
+        return { ...w, bins: bd.entries };
+      }
+      let onHand = 0, reserved = 0, available = 0, incoming = 0;
+      const bins = [];
+      warehouses.forEach(wh => {
+        const w = m?.byWarehouse?.[wh.id] || { onHand: Number(prod.stock?.[wh.id] || 0), reserved: 0, available: Number(prod.stock?.[wh.id] || 0), incoming: 0 };
+        onHand += w.onHand;
+        reserved += w.reserved;
+        available += w.available;
+        incoming += w.incoming;
+        const bd = WMSEngine.getProductBinBreakdown(prod, wh.id, allBins);
+        bd.entries.forEach(e => bins.push({ ...e, whCode: wh.code || wh.name }));
+      });
+      return { onHand, reserved, available, incoming, bins };
+    }
+
+    function getFilteredProducts() {
+      const q = searchQ.trim().toLowerCase();
+      return allProducts.filter(p => {
+        const st = getProductStockView(p);
+        const reorder = Number(p.reorderLevel || 0);
+        if (activeStatus === 'in' && st.onHand <= 0) return false;
+        if (activeStatus === 'low' && !(st.onHand > 0 && reorder > 0 && st.onHand <= reorder)) return false;
+        if (activeStatus === 'out' && st.onHand > 0) return false;
+        if (q) {
+          const binTxt = st.bins.map(b => b.binCode).join(' ');
+          const hay = `${p.name || ''} ${p.sku || ''} ${p.barcode || ''} ${p.category || ''} ${binTxt}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderCards() {
+      const list = getFilteredProducts();
+      document.getElementById('qsc-count').textContent = `${list.length} item${list.length === 1 ? '' : 's'}`;
+      const slice = list.slice(0, visibleLimit);
+      const grid = document.getElementById('qsc-grid');
+
+      if (!slice.length) {
+        grid.innerHTML = `
+          <div class="card p-10 text-center text-slate-400">
+            <i class="fa-solid fa-box-open text-3xl mb-2"></i>
+            <div class="text-sm font-semibold">No matching items found</div>
+            <div class="text-xs mt-1">Try another SKU, Name, Bin code, or scan QR</div>
+          </div>`;
+        document.getElementById('qsc-more-wrap').classList.add('hidden');
+        return;
+      }
+
+      grid.innerHTML = slice.map(p => {
+        const st = getProductStockView(p);
+        const reorder = Number(p.reorderLevel || 0);
+        const stockBadgeCls = st.onHand <= 0
+          ? 'bg-rose-100 text-rose-700'
+          : (reorder > 0 && st.onHand <= reorder)
+            ? 'bg-amber-100 text-amber-800'
+            : 'bg-emerald-100 text-emerald-700';
+
+        const binChips = st.bins.slice(0, 4).map(b => `
+          <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[10px] font-bold">
+            ${b.binCode}: ${b.qty}
+          </span>`).join('');
+
+        return `
+          <div data-item-id="${p.id}" class="card p-3 flex gap-3 items-start active:scale-[0.99] transition cursor-pointer hover:border-blue-300">
+            <div class="w-14 h-14 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
+              ${p.imageUrl ? `<img src="${p.imageUrl}" class="w-full h-full object-cover" loading="lazy" />` : `<i class="fa-solid fa-box text-slate-300 text-xl"></i>`}
+            </div>
+            <div class="flex-1 min-w-0">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="font-bold text-slate-900 text-sm leading-snug line-clamp-2">${p.name}</div>
+                  <div class="text-[11px] font-mono text-slate-400 mt-0.5 truncate">${p.sku || '-'}${p.category ? ` • ${p.category}` : ''}</div>
+                </div>
+                <div class="text-right shrink-0">
+                  <span class="inline-block px-2 py-0.5 rounded-full text-xs font-extrabold ${stockBadgeCls}">
+                    ${st.available.toLocaleString()} ${p.unit || 'pcs'}
+                  </span>
+                  <div class="text-xs font-extrabold text-blue-700 mt-1">${Utils.formatMoney(p.price || 0)}</div>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1.5 mt-2 text-[10px]">
+                <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">OH: ${st.onHand}</span>
+                ${st.reserved > 0 ? `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-semibold">Res: ${st.reserved}</span>` : ''}
+                ${st.incoming > 0 ? `<span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-semibold">In: +${st.incoming}</span>` : ''}
+                ${binChips}
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+
+      grid.querySelectorAll('[data-item-id]').forEach(el => {
+        el.onclick = () => openItemDetail(allProducts.find(x => x.id === el.dataset.itemId));
+      });
+
+      const moreWrap = document.getElementById('qsc-more-wrap');
+      if (list.length > visibleLimit) {
+        moreWrap.classList.remove('hidden');
+        document.getElementById('btn-load-more').textContent = `Load More (${list.length - visibleLimit} remaining)`;
+      } else {
+        moreWrap.classList.add('hidden');
+      }
+    }
+
+    function openItemDetail(p) {
+      if (!p) return;
+      const m = matrix.byProduct[p.id];
+      const stAll = getProductStockView(p);
+
+      const whRows = warehouses.map(wh => {
+        const w = m?.byWarehouse?.[wh.id] || { onHand: Number(p.stock?.[wh.id] || 0), reserved: 0, available: Number(p.stock?.[wh.id] || 0), incoming: 0 };
+        const bd = WMSEngine.getProductBinBreakdown(p, wh.id, allBins);
+        return `
+          <div class="p-2.5 rounded-xl bg-slate-50 border space-y-1.5">
+            <div class="flex justify-between items-center">
+              <strong class="text-slate-800"><i class="fa-solid fa-warehouse text-blue-600 mr-1"></i>${wh.name}</strong>
+              <span class="font-extrabold ${w.available > 0 ? 'text-emerald-700' : 'text-rose-600'}">Avail: ${w.available} / OH: ${w.onHand}</span>
+            </div>
+            <div class="flex flex-wrap gap-1.5 text-[10px] text-slate-500">
+              ${w.reserved > 0 ? `<span class="badge bg-amber-100 text-amber-800">Reserved: ${w.reserved}</span>` : ''}
+              ${w.incoming > 0 ? `<span class="badge bg-sky-100 text-sky-700">Incoming PO: +${w.incoming}</span>` : ''}
+              ${bd.entries.length
+                ? bd.entries.map(e => `<span class="badge bg-indigo-100 text-indigo-800 font-mono">Bin ${e.binCode}: ${e.qty}</span>`).join('')
+                : (w.onHand > 0 ? `<span class="italic text-slate-400">Unassigned bin (${bd.unassignedQty})</span>` : `<span class="italic text-slate-400">Out of stock</span>`)}
+            </div>
+          </div>`;
+      }).join('');
+
+      document.getElementById('dm-title').textContent = `${p.name}`;
+      document.getElementById('dm-body').innerHTML = `
+        <div class="flex gap-3 items-center">
+          <div class="w-16 h-16 rounded-xl bg-slate-100 border flex items-center justify-center overflow-hidden shrink-0">
+            ${p.imageUrl ? `<img src="${p.imageUrl}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-box text-slate-300 text-2xl"></i>`}
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="font-extrabold text-sm text-slate-900">${p.name}</div>
+            <div class="font-mono text-[11px] text-slate-500">SKU: ${p.sku || '-'} ${p.barcode ? `• Code: ${p.barcode}` : ''}</div>
+            <div class="text-slate-500 text-[11px]">${p.category || 'Uncategorized'} • Unit: ${p.unit || 'pcs'}</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 ${canViewCost() ? 'sm:grid-cols-3' : ''} gap-2">
+          <div class="p-2.5 rounded-xl bg-blue-50 border border-blue-200">
+            <div class="text-[10px] font-bold text-slate-500 uppercase">Selling Price</div>
+            <div class="text-sm font-extrabold text-blue-700 mt-0.5">${Utils.formatMoney(p.price || 0)}</div>
+          </div>
+          ${canViewCost() ? `
+            <div class="p-2.5 rounded-xl bg-slate-50 border">
+              <div class="text-[10px] font-bold text-slate-500 uppercase">Cost Price</div>
+              <div class="text-sm font-extrabold text-slate-800 mt-0.5">${Utils.formatMoney(p.cost || 0)}</div>
+            </div>` : ''}
+          <div class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+            <div class="text-[10px] font-bold text-slate-500 uppercase">Total Available</div>
+            <div class="text-sm font-extrabold text-emerald-700 mt-0.5">${stAll.available.toLocaleString()} ${p.unit || 'pcs'}</div>
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <div class="font-bold text-slate-700 text-xs uppercase tracking-wide">Stock by Location &amp; Shelf / Bin</div>
+          ${whRows}
+        </div>
+      `;
+
+      const modal = document.getElementById('detail-modal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeDetail() {
+      const modal = document.getElementById('detail-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    async function stopQrScanner() {
+      try {
+        if (html5Qr) {
+          await html5Qr.stop().catch(() => {});
+          html5Qr.clear();
+          html5Qr = null;
+        }
+      } catch (_) {}
+      const m = document.getElementById('qr-scan-modal');
+      m.classList.add('hidden');
+      m.classList.remove('flex');
+    }
+
+    async function openQrScanner() {
+      const m = document.getElementById('qr-scan-modal');
+      m.classList.remove('hidden');
+      m.classList.add('flex');
+      if (!window.Html5Qrcode) {
+        Utils.toast('QR Scanner library not loaded', 'error');
+        return stopQrScanner();
+      }
+      try {
+        html5Qr = new Html5Qrcode('qsc-reader');
+        await html5Qr.start(
+          { facingMode: 'environment' },
+          { fps: 12, qrbox: { width: 220, height: 220 } },
+          async (decodedText) => {
+            const code = String(decodedText || '').trim();
+            await stopQrScanner();
+            const inp = document.getElementById('qsc-search');
+            inp.value = code;
+            searchQ = code;
+            document.getElementById('qsc-clear').classList.remove('hidden');
+            renderCards();
+            const exact = allProducts.find(p =>
+              String(p.barcode || '').toLowerCase() === code.toLowerCase() ||
+              String(p.sku || '').toLowerCase() === code.toLowerCase()
+            );
+            if (exact) openItemDetail(exact);
+            else Utils.toast(`Filtered by: ${code}`, 'info');
+          },
+          () => {}
+        );
+      } catch (err) {
+        Utils.toast('Camera permission denied or unavailable', 'error');
+        stopQrScanner();
+      }
+    }
+
+    // Bind UI Events
+    const searchInp = document.getElementById('qsc-search');
+    const clearBtn = document.getElementById('qsc-clear');
+    searchInp.oninput = Utils.debounce(() => {
+      searchQ = searchInp.value;
+      clearBtn.classList.toggle('hidden', !searchQ);
+      visibleLimit = 40;
+      renderCards();
+    }, 180);
+    clearBtn.onclick = () => {
+      searchInp.value = '';
+      searchQ = '';
+      clearBtn.classList.add('hidden');
+      renderCards();
+    };
+
+    document.querySelectorAll('#status-pills [data-st]').forEach(btn => {
+      btn.onclick = () => {
+        activeStatus = btn.dataset.st;
+        visibleLimit = 40;
+        document.querySelectorAll('#status-pills [data-st]').forEach(b => b.classList.toggle('active', b.dataset.st === activeStatus));
+        renderCards();
+      };
+    });
+
+    document.getElementById('btn-load-more').onclick = () => { visibleLimit += 40; renderCards(); };
+    document.getElementById('dm-close').onclick = closeDetail;
+    document.getElementById('detail-modal').onclick = (e) => { if (e.target.id === 'detail-modal') closeDetail(); };
+    document.getElementById('btn-scan').onclick = openQrScanner;
+    document.getElementById('qr-scan-close').onclick = stopQrScanner;
+    document.getElementById('btn-sync').onclick = async () => {
+      const ico = document.querySelector('#btn-sync i');
+      ico.classList.add('fa-spin');
+      try {
+        await loadData(true);
+        Utils.toast('Synced latest stock!');
+      } catch (err) {
+        Utils.toast('Sync failed: ' + err.message, 'error');
+      } finally {
+        ico.classList.remove('fa-spin');
+      }
+    };
+    document.getElementById('btn-logout').onclick = async () => {
+      if (!confirm('Sign out?')) return;
+      await DB.clearCache?.();
+      if (Auth.logout) await Auth.logout();
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
+      updateInstallBtn();
+      Auth.init(async (emp) => {
+        window.ERP.currentEmployee = emp || { name: 'Admin', permissions: ['all'], allowedWarehouses: ['all'], viewCostPrice: true };
+        await loadData(false);
+      });
+    });
+  </script>
+</body>
+</html>
