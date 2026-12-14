@@ -2,6 +2,7 @@ import { DB } from './db.js';
 import { FIFO } from './fifo.js';
 import { BranchGuard } from './branch-guard.js';
 import { StockControl } from './stock-control.js';
+import { TelegramAlert } from './telegram.js';
 import { Utils } from './utils.js';
 import { Audit } from './audit.js';
 
@@ -95,13 +96,14 @@ export const WMSEngine = {
     return saved;
   },
 
-  // Unified movement logger used by WMS, PO, SO, and Returns
-  async logMovement({ type, date = Utils.today(), warehouseId, warehouseName = '', product = null, qty, fromBin = null, toBin = null, refType = 'DIRECT', refDocNo = '', note = '' }) {
+  // Unified movement logger used by WMS, PO, SO, and Returns + WMS Telegram alert on IN/OUT
+  async logMovement({ type, date = Utils.today(), warehouseId, warehouseName = '', product = null, qty, fromBin = null, toBin = null, refType = 'DIRECT', refDocNo = '', note = '', sendTelegram = true }) {
     const q = Math.abs(Number(qty || 0));
     if (!q || !warehouseId) return null;
     const emp = window.ERP?.currentEmployee;
+    const operatorName = emp?.name || emp?.email || 'System / Staff';
     const prefix = type === 'IN' ? 'WIN' : type === 'OUT' ? 'WOUT' : 'WMV';
-    return DB.save('wmsLogs', {
+    const savedLog = await DB.save('wmsLogs', {
       logNo: Utils.genDocNo(prefix),
       date: date || Utils.today(),
       timestamp: new Date().toISOString(),
@@ -118,9 +120,25 @@ export const WMSEngine = {
       toBinCode: toBin?.code || '',
       refType,
       refDocNo: String(refDocNo || '').trim(),
-      operatorName: emp?.name || emp?.email || 'System / Staff',
+      operatorName,
       note: String(note || '').trim()
     });
+
+    if (sendTelegram && (type === 'IN' || type === 'OUT')) {
+      const pTitle = product?.name || product?.productName || 'Item';
+      const skuTag = product?.sku ? ` (${product.sku})` : '';
+      const binTag = toBin?.code ? ` → Bin <b>${toBin.code}</b>` : (fromBin?.code ? ` from Bin <b>${fromBin.code}</b>` : '');
+      TelegramAlert.notifyWmsInOut({
+        type,
+        date: date || Utils.today(),
+        warehouseName: warehouseName || String(warehouseId),
+        refDocNo: String(refDocNo || savedLog.logNo).trim(),
+        itemsSummary: `• <b>${pTitle}</b>${skuTag}: <b>${type === 'IN' ? '+' : '-'}${q}</b>${binTag}`,
+        note: String(note || '').trim(),
+        operatorName
+      }).catch(() => {});
+    }
+    return savedLog;
   },
 
   async removeLogsByRef(refDocNo) {
@@ -133,45 +151,83 @@ export const WMSEngine = {
     }
   },
 
-  // Unread WMS badges helper (Inbound POs, Outbound SOs, Picklists, Daily logs since last seen)
-  getUnreadCounts({ whId, purchases = [], sales = [], picklists = [], wmsLogs = [] }) {
-    const key = `wms_last_seen_${whId}`;
-    const lastSeenIso = localStorage.getItem(key) || '2000-01-01T00:00:00.000Z';
+  _getSeenSnapshot(whId) {
+    try {
+      return JSON.parse(localStorage.getItem(`wms_seen_snap_${whId}`) || '{}');
+    } catch (_) {
+      return {};
+    }
+  },
 
-    const pendingInPOs = (purchases || []).filter(po => {
-      if (String(po.warehouseId) !== String(whId)) return false;
-      return (po.items || []).some(i => Number(i.qty || 0) > Number(i.receivedQty ?? i.qty ?? 0));
-    });
+  _computeCurrentOpenSets({ whId, purchases = [], sales = [], picklists = [], wmsLogs = [] }) {
+    const lastSeenIso = this._getSeenSnapshot(whId).seenAt || '2000-01-01T00:00:00.000Z';
 
-    const pendingOutSOs = (sales || []).filter(s => {
-      if (s.orderStage === 'Cancelled') return false;
-      return (s.items || []).some(i => {
+    const inKeys = (purchases || [])
+      .filter(po => String(po.warehouseId) === String(whId))
+      .map(po => {
+        const rem = (po.items || []).reduce((a, i) => a + Math.max(0, Number(i.qty || 0) - Number(i.receivedQty ?? i.qty ?? 0)), 0);
+        return rem > 0 ? `${po.id}:${rem}` : '';
+      })
+      .filter(Boolean);
+
+    const outKeys = [];
+    (sales || []).forEach(s => {
+      if (s.orderStage === 'Cancelled') return;
+      const rem = (s.items || []).reduce((a, i) => {
         const iWh = i.warehouseId || s.warehouseId;
-        return String(iWh) === String(whId) && Number(i.qty || 0) > Number(i.deliveredQty ?? i.qty ?? 0);
-      });
+        if (String(iWh) !== String(whId)) return a;
+        return a + Math.max(0, Number(i.qty || 0) - Number(i.deliveredQty ?? i.qty ?? 0));
+      }, 0);
+      if (rem > 0) outKeys.push(`SO:${s.id}:${rem}`);
+    });
+    (picklists || []).forEach(pk => {
+      if (pk.status === 'Picked' || pk.status === 'Completed' || pk.status === 'Cancelled') return;
+      if ((pk.items || []).some(i => !i.warehouseId || String(i.warehouseId) === String(whId))) {
+        outKeys.push(`PK:${pk.id}`);
+      }
     });
 
-    const openPicklists = (picklists || []).filter(pk => {
-      if (pk.status === 'Picked' || pk.status === 'Completed' || pk.status === 'Cancelled') return false;
-      return (pk.items || []).some(i => !i.warehouseId || String(i.warehouseId) === String(whId));
-    });
+    const newLogIds = (wmsLogs || [])
+      .filter(l => String(l.warehouseId) === String(whId) && String(l.timestamp || '') > lastSeenIso)
+      .map(l => l.id);
 
-    const newLogs = (wmsLogs || []).filter(l =>
-      String(l.warehouseId) === String(whId) && String(l.timestamp || '') > lastSeenIso
-    );
+    return { inKeys, outKeys, newLogIds, openPicklistsCount: outKeys.filter(k => k.startsWith('PK:')).length };
+  },
+
+  // Unread WMS badges that accurately clear when "Mark Seen" is clicked and only re-increment on NEW changes
+  getUnreadCounts({ whId, purchases = [], sales = [], picklists = [], wmsLogs = [] }) {
+    const snap = this._getSeenSnapshot(whId);
+    const seenIn = new Set(snap.inKeys || []);
+    const seenOut = new Set(snap.outKeys || []);
+    const cur = this._computeCurrentOpenSets({ whId, purchases, sales, picklists, wmsLogs });
+
+    const unreadIn = cur.inKeys.filter(k => !seenIn.has(k)).length;
+    const unreadOut = cur.outKeys.filter(k => !seenOut.has(k)).length;
+    const unreadDaily = cur.newLogIds.length;
 
     return {
-      inbound: pendingInPOs.length,
-      outbound: pendingOutSOs.length + openPicklists.length,
-      openPicklists: openPicklists.length,
-      dailyNew: newLogs.length,
-      total: pendingInPOs.length + pendingOutSOs.length + newLogs.length
+      inbound: unreadIn,
+      outbound: unreadOut,
+      openPicklists: cur.openPicklistsCount,
+      dailyNew: unreadDaily,
+      total: unreadIn + unreadOut + unreadDaily
     };
   },
 
-  markSeen(whId) {
+  async markSeen(whId) {
     if (!whId) return;
-    localStorage.setItem(`wms_last_seen_${whId}`, new Date().toISOString());
+    const [purchases, sales, picklists, wmsLogs] = await Promise.all([
+      DB.getAll('purchases').catch(() => []),
+      DB.getAll('sales').catch(() => []),
+      DB.getAll('picklists').catch(() => []),
+      DB.getAll('wmsLogs').catch(() => [])
+    ]);
+    const cur = this._computeCurrentOpenSets({ whId, purchases, sales, picklists, wmsLogs });
+    localStorage.setItem(`wms_seen_snap_${whId}`, JSON.stringify({
+      seenAt: new Date().toISOString(),
+      inKeys: cur.inKeys,
+      outKeys: cur.outKeys
+    }));
   },
 
   // 1. INBOUND: Receive PO items into Warehouse + Shelf/Bin + FIFO + PO GRN Sync
@@ -360,8 +416,7 @@ export const WMSEngine = {
 
     const cust = customers.find(c => c.id === sale.customerId);
     const delivery = await DB.save('deliveries', {
-      deliveryNo: delNo,
-      trackingNo: `AWB${Date.now().toString().slice(-8)}`,
+      deliveryNo: delNo, trackingNo: `AWB${Date.now().toString().slice(-8)}`,
       date,
       refDocNo: sale.invoiceNo,
       customerName: sale.customerName || 'Walk-in',
@@ -387,7 +442,6 @@ export const WMSEngine = {
     sale.fifoBreakdown = [...(sale.fifoBreakdown || []), ...batchBreakdown];
     await DB.save('sales', sale);
 
-    // Mark any open picklist for this SO as Picked
     for (const pk of picklists) {
       if ((pk.refSaleId === sale.id || pk.refInvoiceNo === sale.invoiceNo) && pk.status !== 'Picked') {
         pk.status = 'Picked';
