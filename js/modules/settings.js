@@ -155,7 +155,7 @@ export async function renderSettings(container, initialTab = 'company') {
           <button id="btn-exp-usr" class="btn-secondary text-xs"><i class="fa-solid fa-file-excel text-emerald-600"></i> Export</button>
           <label class="btn-secondary text-xs cursor-pointer"><i class="fa-solid fa-file-import text-blue-600"></i> Import<input type="file" id="imp-usr" accept=".xlsx,.csv" class="hidden"></label>
         </div>
-        <span class="text-xs text-slate-500"><i class="fa-solid fa-lock text-blue-600 mr-1"></i>Creates Firebase Auth login automatically</span>
+        <span class="text-xs text-slate-500"><i class="fa-solid fa-circle-info text-blue-600 mr-1"></i>Firebase Auth passwords/accounts require Firebase Console or Reset Email</span>
       </div>
       <div class="card overflow-x-auto">
         <table class="w-full text-xs text-left">
@@ -185,7 +185,8 @@ export async function renderSettings(container, initialTab = 'company') {
                   <td class="p-3"><span class="badge ${u.active !== false ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">${u.active !== false ? 'Active' : 'Disabled'}</span></td>
                   <td class="p-3 text-right whitespace-nowrap space-x-2">
                     <button data-ed-u="${u.id}" class="text-blue-600 font-semibold">Edit</button>
-                    <button data-dl-u="${u.id}" class="text-rose-600">Delete</button>
+                    ${u.email ? `<button data-rst-u="${u.id}" class="text-amber-700 font-semibold">Reset PW</button>` : ''}
+                    <button data-dl-u="${u.id}" class="text-rose-600">Disable / Del</button>
                   </td>
                 </tr>`;
             }).join('')}
@@ -228,7 +229,7 @@ export async function renderSettings(container, initialTab = 'company') {
                 <label class="text-[11px] font-semibold text-blue-800">Initial Login Password (min 6 chars)</label>
                 <input id="u-pw" type="password" class="input-field text-xs" placeholder="e.g. Staff@123" />
               </div>
-              <div class="flex items-end text-[11px] text-blue-700 pb-1">Admin stays signed in while new login is created.</div>
+              <div class="flex items-end text-[11px] text-blue-700 pb-1">To change existing Auth password later, use "Reset PW" or Firebase Console.</div>
             </div>
           </div>
 
@@ -353,17 +354,41 @@ export async function renderSettings(container, initialTab = 'company') {
       renderSettings(container, 'users');
     });
     panel.querySelectorAll('[data-ed-u]').forEach(b => b.onclick = () => openUserModal(employees.find(x => x.id === b.dataset.edU)));
-    panel.querySelectorAll('[data-dl-u]').forEach(b => b.onclick = async () => { if (confirm('Delete user profile?')) { await DB.remove('employees', b.dataset.dlU); renderSettings(container, 'users'); } });
+    panel.querySelectorAll('[data-rst-u]').forEach(b => b.onclick = async () => {
+      const u = employees.find(x => x.id === b.dataset.rstU);
+      if (!u?.email || !confirm(`Send password reset email to ${u.email}?`)) return;
+      try {
+        const resetFn = Auth.sendPasswordReset || Auth.resetPassword;
+        if (resetFn) await resetFn.call(Auth, u.email);
+        else {
+          const { getAuth, sendPasswordResetEmail } = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js');
+          await sendPasswordResetEmail(getAuth(), u.email);
+        }
+        Utils.toast(`Password reset email sent to ${u.email}!`);
+      } catch (err) {
+        Utils.toast(`Reset failed: ${err.message} (Or reset directly in Firebase Console -> Authentication)`, 'error');
+      }
+    });
+    panel.querySelectorAll('[data-dl-u]').forEach(b => b.onclick = async () => {
+      const u = employees.find(x => x.id === b.dataset.dlU);
+      if (!u) return;
+      if (!confirm(`Disable ERP access & remove profile for "${u.name}" (${u.email || '-'})?\n\nNote: To permanently delete the Auth account itself, also remove it in Firebase Console -> Authentication.`)) return;
+      await DB.save('employees', { ...u, active: false });
+      await DB.remove('employees', u.id);
+      await Audit.log('USER_DELETED', 'settings', `${u.email || u.name}`);
+      Utils.toast('User profile removed & access disabled.');
+      renderSettings(container, 'users');
+    });
   }
 
-  // 2B. TELEGRAM BOT ALERTS
+  // 2B. TELEGRAM BOT ALERTS (INCLUDING WMS IN/OUT)
   else if (initialTab === 'telegram') {
     const cfg = await TelegramAlert.getConfig();
     panel.innerHTML = `
       <form id="f-tg-tab" class="card p-5 max-w-2xl space-y-4 text-xs">
         <div class="border-b pb-2">
           <h3 class="font-bold text-base"><i class="fa-solid fa-paper-plane text-sky-600 mr-1.5"></i>Telegram Bot Alerts</h3>
-          <p class="text-slate-500 mt-0.5">Receive instant notifications for new sales, low stock, and daily cash closing.</p>
+          <p class="text-slate-500 mt-0.5">Receive instant notifications for new sales, WMS In/Out, low stock, and daily cash closing.</p>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div><label class="font-semibold block mb-1">Bot Token</label><input name="botToken" value="${cfg.botToken}" class="input-field font-mono" placeholder="123456789:ABCdef..." /></div>
@@ -372,6 +397,7 @@ export async function renderSettings(container, initialTab = 'company') {
         <div class="p-3 bg-slate-50 rounded-xl border space-y-2 font-semibold">
           <label class="flex items-center gap-2"><input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''} /> Enable Telegram Notifications</label>
           <label class="flex items-center gap-2"><input type="checkbox" name="onNewSale" ${cfg.onNewSale ? 'checked' : ''} /> Alert on New Sales Order</label>
+          <label class="flex items-center gap-2 text-indigo-800"><input type="checkbox" name="onWmsInOut" ${cfg.onWmsInOut !== false ? 'checked' : ''} /> Alert on WMS Inbound / Outbound / Dispatch</label>
           <label class="flex items-center gap-2"><input type="checkbox" name="onLowStock" ${cfg.onLowStock ? 'checked' : ''} /> Alert on Low Stock</label>
           <label class="flex items-center gap-2"><input type="checkbox" name="onDailyClosing" ${cfg.onDailyClosing ? 'checked' : ''} /> Alert on Daily Cash Closing</label>
         </div>
@@ -390,6 +416,7 @@ export async function renderSettings(container, initialTab = 'company') {
         chatId: String(fd.get('chatId') || '').trim(),
         enabled: fd.get('enabled') === 'on',
         onNewSale: fd.get('onNewSale') === 'on',
+        onWmsInOut: fd.get('onWmsInOut') === 'on',
         onLowStock: fd.get('onLowStock') === 'on',
         onDailyClosing: fd.get('onDailyClosing') === 'on'
       };
@@ -397,7 +424,7 @@ export async function renderSettings(container, initialTab = 'company') {
 
     document.getElementById('btn-tg-test').onclick = async () => {
       try {
-        await TelegramAlert.sendMessage(`<b>SmartBiz ERP v2.2</b>\nTest alert at ${new Date().toLocaleString()}.`, { ...readTg(), enabled: true });
+        await TelegramAlert.sendMessage(`<b>SmartBiz ERP v2.2</b>\nTest alert (Sales &amp; WMS) at ${new Date().toLocaleString()}.`, { ...readTg(), enabled: true });
         Utils.toast('Test message sent to Telegram!');
       } catch (err) {
         Utils.toast('Telegram test failed: ' + err.message, 'error');
@@ -407,7 +434,7 @@ export async function renderSettings(container, initialTab = 'company') {
     form.onsubmit = async (e) => {
       e.preventDefault();
       await TelegramAlert.saveConfig(readTg());
-      await Audit.log('TELEGRAM_UPDATED', 'settings', 'Updated Telegram Bot alert settings');
+      await Audit.log('TELEGRAM_UPDATED', 'settings', 'Updated Telegram Bot alert settings (incl. WMS In/Out)');
       Utils.toast('Telegram settings saved!');
     };
   }
@@ -731,11 +758,12 @@ export async function renderSettings(container, initialTab = 'company') {
     });
   }
 
-  // 11. DETAILED LETTERHEAD PRINT SETUP (DIVIDER LINE + SIGNATURE SPACING) & CUSTOM BARCODE SETUP
+  // 11. DETAILED LETTERHEAD PRINT SETUP (DELIVERY NOTE VS WAYBILL + DIVIDER LINE + SIGNATURE SPACING)
   else if (initialTab === 'print') {
     const bc = BarcodeTool.defaultConfig(s.barcodeConfig || {});
     const lhMode = pc.letterheadMode || 'standard';
     const paperSize = pc.paperSize || 'A4';
+    const delDocType = pc.deliveryDocType || 'waybill';
 
     panel.innerHTML = `
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -764,7 +792,12 @@ export async function renderSettings(container, initialTab = 'company') {
                 <option value="Custom" ${paperSize === 'Custom' ? 'selected' : ''}>Custom (mm)</option>
               </select>
             </div>
-            <div><label class="font-semibold block mb-0.5">Brand Accent</label><input id="pc-color" type="color" class="input-field h-9 p-1" value="${pc.accentColor || '#1e40af'}"></div>
+            <div><label class="font-semibold block mb-0.5">Delivery Print Style</label>
+              <select id="pc-del-doctype" class="input-field text-xs font-semibold text-blue-800">
+                <option value="waybill" ${delDocType === 'waybill' ? 'selected' : ''}>Waybill (DHL Style)</option>
+                <option value="delivery_note" ${delDocType === 'delivery_note' ? 'selected' : ''}>Delivery Note (Letterhead)</option>
+              </select>
+            </div>
           </div>
 
           <div id="pc-custom-paper-wrap" class="${paperSize === 'Custom' ? '' : 'hidden'} grid grid-cols-2 gap-2.5 p-2.5 bg-blue-50/60 rounded-xl border border-blue-200">
@@ -815,6 +848,7 @@ export async function renderSettings(container, initialTab = 'company') {
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <div><label class="font-semibold block mb-0.5">Brand Accent</label><input id="pc-color" type="color" class="input-field h-9 p-1" value="${pc.accentColor || '#1e40af'}"></div>
             <div><label class="font-semibold block mb-0.5">Divider Line (px, 0=Hide)</label><input id="pc-linepx" type="number" min="0" max="8" step="0.5" class="input-field text-xs" value="${pc.headerLinePx ?? 2}"></div>
             <div><label class="font-semibold block mb-0.5">Signature Top Gap (px)</label><input id="pc-siggap" type="number" min="20" max="180" step="4" class="input-field text-xs" value="${pc.signatureGapPx ?? 68}"></div>
             <div><label class="font-semibold block mb-0.5">Font Size (px)</label><input id="pc-font" type="number" min="9" max="16" class="input-field text-xs" value="${pc.fontSize || 12}"></div>
@@ -924,6 +958,7 @@ export async function renderSettings(container, initialTab = 'company') {
     const readPC = () => ({
       layout: document.getElementById('pc-layout').value,
       paperSize: document.getElementById('pc-paper').value,
+      deliveryDocType: document.getElementById('pc-del-doctype').value,
       customPaperWidthMm: Number(document.getElementById('pc-cw').value) || 210,
       customPaperHeightMm: Number(document.getElementById('pc-ch').value) || 297,
       marginTopMm: Number(document.getElementById('pc-mt').value ?? 8),
@@ -1316,7 +1351,6 @@ function renderSimpleCrud(panel, { title, col, list, tab, container, columns, ro
   panel.querySelectorAll('[data-sc-dl]').forEach(b => b.onclick = async () => { if (confirm('Delete this record?')) { await DB.remove(col, b.dataset.scDl); renderSettings(container, tab); } });
 }
 
-// Route exports for sidebar navigation
 export const renderCompanySettings = (c) => renderSettings(c, 'company');
 export const renderUsersTab = (c) => renderSettings(c, 'users');
 export const renderTelegramSettings = (c) => renderSettings(c, 'telegram');
