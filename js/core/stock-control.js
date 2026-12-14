@@ -1,216 +1,282 @@
 import { DB } from './db.js';
+import { BranchGuard } from './branch-guard.js';
 import { Utils } from './utils.js';
 import { Audit } from './audit.js';
 
 export const SALES_PIPELINE_STAGES = [
-  { id: 'Confirmed', label: '1. Sales Order', cls: 'bg-slate-100 text-slate-700' },
-  { id: 'Invoiced', label: '2. Invoiced', cls: 'bg-blue-100 text-blue-700' },
-  { id: 'Picked', label: '3. Picklist Done', cls: 'bg-purple-100 text-purple-700' },
-  { id: 'Delivery Note', label: '4. Delivery Note', cls: 'bg-indigo-100 text-indigo-700' },
-  { id: 'Shipped', label: '5. Shipped', cls: 'bg-amber-100 text-amber-800' },
-  { id: 'Delivered', label: '6. Delivered', cls: 'bg-emerald-100 text-emerald-700' }
+  { id: 'Confirmed', label: 'Confirmed', badge: 'bg-slate-100 text-slate-700' },
+  { id: 'Invoiced', label: 'Invoiced', badge: 'bg-sky-100 text-sky-700' },
+  { id: 'Picked', label: 'Picked', badge: 'bg-purple-100 text-purple-700' },
+  { id: 'Delivery Note', label: 'Delivery Note', badge: 'bg-indigo-100 text-indigo-700' },
+  { id: 'Shipped', label: 'Shipped', badge: 'bg-blue-100 text-blue-700' },
+  { id: 'Delivered', label: 'Delivered', badge: 'bg-emerald-100 text-emerald-700' }
 ];
 
 export const PURCHASE_PIPELINE_STAGES = [
-  { id: 'Ordered', label: '1. PO Ordered', cls: 'bg-slate-100 text-slate-700' },
-  { id: 'Receiving', label: '2. Receiving (GRN)', cls: 'bg-amber-100 text-amber-800' },
-  { id: 'QC Passed', label: '3. QC Checked', cls: 'bg-indigo-100 text-indigo-700' },
-  { id: 'Stocked', label: '4. Put-away Stocked', cls: 'bg-blue-100 text-blue-700' },
-  { id: 'Billed', label: '5. Vendor Billed', cls: 'bg-purple-100 text-purple-700' },
-  { id: 'Completed', label: '6. Completed / Paid', cls: 'bg-emerald-100 text-emerald-700' }
+  { id: 'Ordered', label: 'Ordered', badge: 'bg-slate-100 text-slate-700' },
+  { id: 'Receiving', label: 'Receiving', badge: 'bg-amber-100 text-amber-800' },
+  { id: 'QC Passed', label: 'QC Passed', badge: 'bg-purple-100 text-purple-700' },
+  { id: 'Stocked', label: 'Stocked', badge: 'bg-blue-100 text-blue-700' },
+  { id: 'Billed', label: 'Billed', badge: 'bg-indigo-100 text-indigo-700' },
+  { id: 'Completed', label: 'Completed', badge: 'bg-emerald-100 text-emerald-700' }
 ];
 
 export const StockControl = {
   buildInventoryMatrix(products = [], sales = [], purchases = [], warehouses = []) {
-    const reservedMap = {}; // key: `${productId}__${whId}` -> qty
-    const incomingMap = {}; // key: `${productId}__${whId}` -> qty
+    const byProduct = {};
+    const whMap = {};
+    warehouses.forEach(w => { whMap[w.id] = w; });
 
-    for (const s of (sales || [])) {
-      if (s.orderStage === 'Cancelled') continue;
-      for (const it of (s.items || [])) {
+    products.forEach(p => {
+      const byWh = {};
+      let onHand = 0;
+      warehouses.forEach(w => {
+        const oh = Number(p.stock?.[w.id] || 0);
+        byWh[w.id] = { onHand: oh, reserved: 0, available: oh, incoming: 0, projected: oh };
+        onHand += oh;
+      });
+      Object.entries(p.stock || {}).forEach(([whId, qty]) => {
+        if (!byWh[whId]) {
+          const oh = Number(qty || 0);
+          byWh[whId] = { onHand: oh, reserved: 0, available: oh, incoming: 0, projected: oh };
+          onHand += oh;
+        }
+      });
+      byProduct[p.id] = { onHand, reserved: 0, available: onHand, incoming: 0, projected: onHand, byWarehouse: byWh };
+    });
+
+    (sales || []).forEach(s => {
+      if (s.orderStage === 'Cancelled') return;
+      (s.items || []).forEach(it => {
+        const pid = it.productId;
+        if (!byProduct[pid]) return;
         const ord = Number(it.qty || 0);
         const del = it.deliveredQty !== undefined ? Number(it.deliveredQty) : ord;
-        const rem = Math.max(0, ord - del);
-        if (rem > 0 && it.productId && (it.warehouseId || s.warehouseId)) {
-          const whId = it.warehouseId || s.warehouseId;
-          const k = `${it.productId}__${whId}`;
-          reservedMap[k] = (reservedMap[k] || 0) + rem;
+        const resQty = Math.max(0, ord - del);
+        if (resQty <= 0) return;
+        const whId = it.warehouseId || s.warehouseId;
+        byProduct[pid].reserved += resQty;
+        if (whId && byProduct[pid].byWarehouse[whId]) {
+          byProduct[pid].byWarehouse[whId].reserved += resQty;
         }
-      }
-    }
+      });
+    });
 
-    for (const po of (purchases || [])) {
-      if (po.purchaseStage === 'Cancelled') continue;
-      for (const it of (po.items || [])) {
+    (purchases || []).forEach(po => {
+      if (po.purchaseStage === 'Cancelled') return;
+      (po.items || []).forEach(it => {
+        const pid = it.productId;
+        if (!byProduct[pid]) return;
         const ord = Number(it.qty || 0);
         const rec = it.receivedQty !== undefined ? Number(it.receivedQty) : ord;
-        const rem = Math.max(0, ord - rec);
-        if (rem > 0 && it.productId && (it.warehouseId || po.warehouseId)) {
-          const whId = it.warehouseId || po.warehouseId;
-          const k = `${it.productId}__${whId}`;
-          incomingMap[k] = (incomingMap[k] || 0) + rem;
+        const incQty = Math.max(0, ord - rec);
+        if (incQty <= 0) return;
+        const whId = it.warehouseId || po.warehouseId;
+        byProduct[pid].incoming += incQty;
+        if (whId && byProduct[pid].byWarehouse[whId]) {
+          byProduct[pid].byWarehouse[whId].incoming += incQty;
         }
-      }
-    }
+      });
+    });
 
-    const byProduct = {};
-    for (const p of (products || [])) {
-      let onHand = 0, reserved = 0, incoming = 0;
-      const byWarehouse = {};
-      for (const w of (warehouses || [])) {
-        const oh = Number(p.stock?.[w.id] || 0);
-        const res = Number(reservedMap[`${p.id}__${w.id}`] || 0);
-        const inc = Number(incomingMap[`${p.id}__${w.id}`] || 0);
-        const avail = Math.max(0, oh - res);
-        byWarehouse[w.id] = { onHand: oh, reserved: res, available: avail, incoming: inc };
-        onHand += oh;
-        reserved += res;
-        incoming += inc;
-      }
-      byProduct[p.id] = {
-        onHand,
-        reserved,
-        available: Math.max(0, onHand - reserved),
-        incoming,
-        projected: Math.max(0, onHand - reserved + incoming),
-        byWarehouse
-      };
-    }
+    Object.values(byProduct).forEach(entry => {
+      entry.available = Math.max(0, entry.onHand - entry.reserved);
+      entry.projected = entry.available + entry.incoming;
+      Object.values(entry.byWarehouse).forEach(w => {
+        w.available = Math.max(0, w.onHand - w.reserved);
+        w.projected = w.available + w.incoming;
+      });
+    });
 
-    return { byProduct, reservedMap, incomingMap };
+    return { byProduct };
   },
 
-  getAvailableForSale(product, warehouseId, allSales = [], excludeSaleId = null) {
+  getAvailableForSale(product, warehouseId, sales = [], excludeSaleId = null) {
     const onHand = Number(product?.stock?.[warehouseId] || 0);
     let reserved = 0;
-    for (const s of (allSales || [])) {
-      if (excludeSaleId && s.id === excludeSaleId) continue;
-      if (s.orderStage === 'Cancelled') continue;
-      for (const it of (s.items || [])) {
-        if (it.productId !== product?.id) continue;
+    (sales || []).forEach(s => {
+      if (!s || s.id === excludeSaleId || s.orderStage === 'Cancelled') return;
+      (s.items || []).forEach(it => {
+        if (it.productId !== product?.id) return;
         const wh = it.warehouseId || s.warehouseId;
-        if (wh !== warehouseId) continue;
+        if (String(wh) !== String(warehouseId)) return;
         const ord = Number(it.qty || 0);
         const del = it.deliveredQty !== undefined ? Number(it.deliveredQty) : ord;
         reserved += Math.max(0, ord - del);
-      }
-    }
+      });
+    });
     return { onHand, reserved, available: Math.max(0, onHand - reserved) };
   },
 
   resolveSalesStage(sale, picklists = [], deliveries = []) {
-    if (!sale) return 'Confirmed';
     const items = sale.items || [];
     const ordered = items.reduce((a, i) => a + Number(i.qty || 0), 0);
     const delivered = items.reduce((a, i) => a + Number(i.deliveredQty !== undefined ? i.deliveredQty : i.qty || 0), 0);
     const relDels = (deliveries || []).filter(d => d.refDocNo === sale.invoiceNo);
     const relPicks = (picklists || []).filter(p => p.refSaleId === sale.id || p.refInvoiceNo === sale.invoiceNo);
 
-    if (ordered > 0 && delivered >= ordered) {
-      if (relDels.length && relDels.every(d => d.status === 'Delivered')) return 'Delivered';
-      if (relDels.some(d => d.status === 'Dispatched' || d.status === 'In Transit')) return 'Shipped';
-      if (relDels.length) return 'Delivery Note';
-      return sale.orderStage || 'Delivered';
-    }
-    if (relDels.some(d => d.status === 'Dispatched' || d.status === 'In Transit')) return 'Shipped';
-    if (relDels.length) return 'Delivery Note';
-    if (relPicks.some(p => p.status === 'Picked')) return 'Picked';
-    if (sale.orderStage && SALES_PIPELINE_STAGES.some(st => st.id === sale.orderStage)) return sale.orderStage;
-    return sale.invoiceIssued !== false ? 'Invoiced' : 'Confirmed';
+    if (ordered > 0 && delivered >= ordered && relDels.some(d => d.status === 'Delivered')) return 'Delivered';
+    if (delivered > 0 || relDels.some(d => d.status === 'Dispatched' || d.status === 'In Transit' || d.status === 'Delivered')) return 'Shipped';
+    if (relDels.length > 0) return 'Delivery Note';
+    if (relPicks.some(p => p.status === 'Picked' || p.status === 'Packed')) return 'Picked';
+    if (sale.invoiceIssued !== false || sale.invoiceNo) return 'Invoiced';
+    return 'Confirmed';
   },
 
   resolvePurchaseStage(po) {
-    if (!po) return 'Ordered';
     const items = po.items || [];
     const ordered = items.reduce((a, i) => a + Number(i.qty || 0), 0);
     const received = items.reduce((a, i) => a + Number(i.receivedQty !== undefined ? i.receivedQty : i.qty || 0), 0);
-    const due = Math.max(0, Number(po.dueAmount || 0));
+    const isStocked = (po.receivingStatus === 'Received') || (ordered > 0 && received >= ordered);
+    const isPartialRec = received > 0 && !isStocked;
+    const isBilled = !!po.vendorBillNo;
+    const isPaid = Number(po.dueAmount ?? 0) <= 0 && Number(po.total ?? 0) >= 0;
 
-    if (ordered > 0 && received >= ordered && due <= 0 && po.vendorBillNo) return 'Completed';
-    if (ordered > 0 && received >= ordered && due <= 0) return po.purchaseStage || 'Completed';
-    if (po.vendorBillNo) return 'Billed';
-    if (ordered > 0 && received >= ordered) return 'Stocked';
-    if (received > 0) return 'Receiving';
-    return po.purchaseStage || 'Ordered';
+    if (isStocked && isBilled && isPaid) return 'Completed';
+    if (isBilled) return 'Billed';
+    if (isStocked) return 'Stocked';
+    if ((po.receipts || []).some(r => String(r.qcStatus || '').toLowerCase().includes('qc'))) return 'QC Passed';
+    if (isPartialRec || (po.receipts || []).length > 0) return 'Receiving';
+    return 'Ordered';
   },
 
   getStageBadge(stageId, isPurchase = false) {
     const list = isPurchase ? PURCHASE_PIPELINE_STAGES : SALES_PIPELINE_STAGES;
-    const hit = list.find(x => x.id === stageId) || list[0];
-    return hit;
+    return list.find(s => s.id === stageId) || { id: stageId, label: stageId, badge: 'bg-slate-100 text-slate-700' };
   },
 
-  async createPicklistFromSale(sale, warehouses = []) {
-    if (!sale) throw new Error('Sales order not found');
-    const pendingItems = (sale.items || []).map((it, idx) => {
+  async createPicklistFromSale(sale, warehouses = [], bins = []) {
+    const items = (sale.items || []).map((it, idx) => {
       const ord = Number(it.qty || 0);
       const del = it.deliveredQty !== undefined ? Number(it.deliveredQty) : ord;
       const rem = Math.max(0, ord - del);
-      const whName = it.warehouseName || warehouses.find(w => w.id === it.warehouseId)?.name || '-';
       return {
         lineIndex: idx,
         productId: it.productId,
         sku: it.sku || '',
-        name: it.name || '',
-        warehouseId: it.warehouseId || sale.warehouseId || '',
-        warehouseName: whName,
-        reqQty: rem > 0 ? rem : ord,
-        pickedQty: 0,
-        binLocation: ''
+        name: it.name,
+        warehouseId: it.warehouseId || sale.warehouseId,
+        warehouseName: it.warehouseName || warehouses.find(w => w.id === (it.warehouseId || sale.warehouseId))?.name || '-',
+        binCode: it.binCode || '',
+        orderQty: ord,
+        deliveredQty: del,
+        pickQty: rem > 0 ? rem : ord,
+        picked: false
       };
-    });
+    }).filter(i => i.pickQty > 0);
 
-    const pickNo = Utils.genDocNo('PKL');
+    if (!items.length) throw new Error('No items remaining to pick for this Sales Order');
+
+    const pickNo = Utils.genDocNo('PCK');
     const saved = await DB.save('picklists', {
       pickNo,
       date: Utils.today(),
       refSaleId: sale.id,
       refInvoiceNo: sale.invoiceNo,
       customerName: sale.customerName || 'Walk-in',
-      warehouseId: sale.warehouseId || pendingItems[0]?.warehouseId || '',
-      status: 'Open',
-      pickerName: window.ERP?.currentEmployee?.name || '',
-      items: pendingItems,
-      note: sale.note || ''
+      deliveryMethod: sale.deliveryMethod || 'Self-Pickup',
+      deliveryAddress: sale.deliveryAddress || '',
+      status: 'Pending',
+      items,
+      notes: `Auto-generated from ${sale.invoiceNo}`
     });
 
-    if (sale.orderStage === 'Confirmed' || !sale.orderStage) {
-      sale.orderStage = 'Invoiced';
-      await DB.save('sales', sale);
+    sale.picklistNo = pickNo;
+    if (!sale.orderStage || sale.orderStage === 'Confirmed' || sale.orderStage === 'Invoiced') {
+      sale.orderStage = 'Picked';
     }
-    await Audit.log('PICKLIST_CREATED', 'sales', `${pickNo} for ${sale.invoiceNo}`);
+    await DB.save('sales', sale);
+    await Audit.log('PICKLIST_CREATED', 'deliveries', `${pickNo} for ${sale.invoiceNo}`);
     return saved;
   },
 
-  printPicklist(picklist, settings = {}) {
-    if (!picklist) return;
+  printPicklist(pick, settings = {}) {
+    if (!pick) return;
+    const invoiceLabel = pick.refInvoiceNo || pick.invoiceNo || '-';
     const bodyHTML = `
       <table>
         <thead>
-          <tr><th>#</th><th>Product / SKU</th><th>Warehouse</th><th style="text-align:right;">Req Qty</th><th style="text-align:right;">Picked Qty</th><th style="text-align:center;">Check</th></tr>
+          <tr>
+            <th>#</th>
+            <th>SKU</th>
+            <th>Product Description</th>
+            <th>Pickup Warehouse</th>
+            <th>Shelf / Bin</th>
+            <th style="text-align:right;">Pick Qty</th>
+            <th style="text-align:center;">Checked</th>
+          </tr>
         </thead>
         <tbody>
-          ${(picklist.items || []).map((i, idx) => `
+          ${(pick.items || []).map((i, idx) => `
             <tr>
               <td>${idx + 1}</td>
-              <td><strong>${i.name}</strong>${i.sku ? `<div style="font-size:10px;color:#64748b;">${i.sku}</div>` : ''}</td>
+              <td style="font-family:monospace;">${i.sku || '-'}</td>
+              <td><strong>${i.name}</strong></td>
               <td>${i.warehouseName || '-'}</td>
-              <td style="text-align:right;font-weight:700;">${i.reqQty}</td>
-              <td style="text-align:right;">${i.pickedQty || 0}</td>
-              <td style="text-align:center;">☐</td>
+              <td style="font-family:monospace;font-weight:700;">${i.binCode || '-'}</td>
+              <td style="text-align:right;font-weight:800;">${i.pickQty}</td>
+              <td style="text-align:center;">${i.picked ? '☑' : '☐'}</td>
             </tr>`).join('')}
         </tbody>
       </table>`;
+
     Utils.printDocument({
       title: 'WAREHOUSE PICKLIST',
-      docNo: picklist.pickNo,
-      date: picklist.date || Utils.today(),
-      statusBadge: (picklist.status || 'OPEN').toUpperCase(),
-      partyTitle: 'Sales Order / Customer',
-      partyName: `${picklist.refInvoiceNo} — ${picklist.customerName}`,
-      partyMeta: `Assigned Picker: ${picklist.pickerName || 'Warehouse Team'}${picklist.note ? '<br/>' + Utils.nl2br(picklist.note) : ''}`,
+      docNo: pick.pickNo,
+      date: pick.date || Utils.today(),
+      statusBadge: `INVOICE: ${invoiceLabel} • ${(pick.status || 'PENDING').toUpperCase()}`,
+      partyTitle: 'Customer / Order Reference',
+      partyName: `${pick.customerName || '-'} — Invoice No: ${invoiceLabel}`,
+      partyMeta: `Picklist No: <strong>${pick.pickNo}</strong> | Invoice No: <strong>${invoiceLabel}</strong> | Delivery: ${pick.deliveryMethod || '-'}${pick.deliveryAddress ? '<br/>' + Utils.nl2br(pick.deliveryAddress) : ''}`,
       bodyHTML,
-      totalsHTML: `<div style="font-weight:800;">Total Lines: ${(picklist.items || []).length} | Total Qty: ${(picklist.items || []).reduce((a, x) => a + Number(x.reqQty || 0), 0)}</div>`,
+      totalsHTML: `<div><strong>Invoice No:</strong> ${invoiceLabel}</div><div>Total Lines: <strong>${(pick.items || []).length}</strong></div><div style="font-size:14px;font-weight:800;">TOTAL PICK QTY: ${(pick.items || []).reduce((a, x) => a + Number(x.pickQty || 0), 0)}</div>`,
+      settings,
+      forceA4: true
+    });
+  },
+
+  // Supports both Waybill (DHL style) and Delivery Note (Letterhead A4 style) based on printConfig.deliveryDocType
+  printDeliveryDocument(delivery, settings = {}) {
+    if (!delivery) return;
+    const pc = settings.printConfig || {};
+    const docType = pc.deliveryDocType || 'waybill'; // 'waybill' | 'delivery_note'
+    if (docType !== 'delivery_note') {
+      return Utils.printDHLWaybill(delivery, settings);
+    }
+
+    const bodyHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>SKU</th>
+            <th>Item Description</th>
+            <th>Pickup Location</th>
+            <th style="text-align:right;">Delivered Qty</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${(delivery.items || []).map((i, idx) => `
+            <tr>
+              <td>${idx + 1}</td>
+              <td style="font-family:monospace;">${i.sku || '-'}</td>
+              <td><strong>${i.name || ''}</strong>${i.binCode ? ` <span style="font-size:10px;color:#475569;">[Bin: ${i.binCode}]</span>` : ''}</td>
+              <td>${i.warehouseName || '-'}</td>
+              <td style="text-align:right;font-weight:800;">${i.qty || 0}</td>
+            </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;">Package / Parcel</td></tr>'}
+        </tbody>
+      </table>`;
+
+    Utils.printDocument({
+      title: 'DELIVERY NOTE',
+      docNo: delivery.deliveryNo || delivery.trackingNo || 'DEL-0000',
+      date: delivery.date || Utils.today(),
+      statusBadge: (delivery.status || 'PENDING').toUpperCase(),
+      partyTitle: 'Deliver To / Customer',
+      partyName: delivery.customerName || '-',
+      partyMeta: `${delivery.customerPhone ? 'Tel: ' + delivery.customerPhone + ' | ' : ''}Ref Invoice: <strong>${delivery.refDocNo || 'Standalone'}</strong>${delivery.trackingNo ? ` | Tracking: ${delivery.trackingNo}` : ''}<br/>Method: ${delivery.method || '-'} | Driver: ${delivery.driverName || '-'}${delivery.address ? '<br/>Address: ' + Utils.nl2br(delivery.address) : ''}${delivery.notes ? '<br/>Note: ' + Utils.nl2br(delivery.notes) : ''}`,
+      bodyHTML,
+      totalsHTML: `<div>Total Items: <strong>${(delivery.items || []).length}</strong></div><div style="font-size:14px;font-weight:800;">TOTAL QTY: ${(delivery.items || []).reduce((a, i) => a + Number(i.qty || 0), 0)}</div>${Number(delivery.codAmount || 0) > 0 ? `<div style="margin-top:4px;font-weight:700;color:#b91c1c;">COD Due: ${Utils.formatMoney(delivery.codAmount)}</div>` : ''}`,
       settings,
       forceA4: true
     });
