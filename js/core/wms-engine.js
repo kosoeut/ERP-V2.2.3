@@ -591,13 +591,8 @@ export const WMSEngine = {
     if (!qrHtml && window.JsBarcode) {
       try { JsBarcode('#wms-bin-bc', bin.code, { format: 'CODE128', width: 2, height: 50, fontSize: 13 }); } catch (_) {}
     }
-    if (!qrHtml && window.JsBarcode) {
-      try { JsBarcode('#wms-bin-bc', bin.code, { format: 'CODE128', width: 2, height: 50, fontSize: 13 }); } catch (_) {}
-    }
     setTimeout(() => window.print(), 160);
   },
-
-  printDailySheet({ date, warehouseName, logs = [], settings = {} }) {
 
   printDailySheet({ date, warehouseName, logs = [], settings = {} }) {
     const totalIn = logs.filter(l => l.type === 'IN').reduce((a, x) => a + Number(x.qty || 0), 0);
