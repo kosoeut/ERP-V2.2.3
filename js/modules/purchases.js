@@ -2,6 +2,7 @@ import { DB } from '../core/db.js';
 import { FIFO } from '../core/fifo.js';
 import { BranchGuard } from '../core/branch-guard.js';
 import { StockControl, PURCHASE_PIPELINE_STAGES } from '../core/stock-control.js';
+import { WMSEngine } from '../core/wms-engine.js';
 import { i18n } from '../core/i18n.js';
 import { Utils } from '../core/utils.js';
 import { ExcelTool } from '../core/excel.js';
@@ -291,7 +292,7 @@ export async function renderSuppliers(container) {
 }
 
 /* =========================================================
-2. PURCHASE ORDERS (PAGINATED + 6-STAGE PIPELINE + QC GRN + VENDOR BILL)
+2. PURCHASE ORDERS (DEFAULT INCOMING FOR WMS + 2-WAY WMS SYNC)
    ========================================================= */
 export async function renderPurchases(container) {
   const [allPurchases, suppliers, products, allWarehouses, taxTiers, payTerms, payMethods, settingsList] = await Promise.all([
@@ -646,6 +647,7 @@ export async function renderPurchases(container) {
             const wh = warehouses.find(w => w.id === whId);
             const date = document.getElementById('grn-date').value || Utils.today();
             const qcBy = document.getElementById('grn-qc-by').value.trim();
+            const grnNote = document.getElementById('grn-note').value.trim();
             const discRatio = Number(po.subtotal) > 0 ? Math.max(0, (Number(po.subtotal) - Number(po.voucherDiscAmt || 0)) / Number(po.subtotal)) : 1;
 
             const batchLines = [];
@@ -671,6 +673,12 @@ export async function renderPurchases(container) {
               await adjustWarehouseStock(whId, stockLines, 1);
               for (const bl of stockLines) {
                 await FIFO.addLayer({ productId: bl.productId, warehouseId: whId, qty: bl.qty, unitCost: bl.cost, date, refNo: po.poNo, source: `GRN:${grnNo}` });
+                const pObj = products.find(x => x.id === bl.productId);
+                await WMSEngine.logMovement({
+                  type: 'IN', date, warehouseId: whId, warehouseName: wh?.name || whId,
+                  product: pObj || { id: bl.productId, name: bl.name }, qty: bl.qty,
+                  refType: 'PO', refDocNo: `${po.poNo} (${grnNo})`, note: grnNote || `Received from ${po.supplierName}`
+                });
               }
             }
             for (const bl of batchLines) {
@@ -683,13 +691,14 @@ export async function renderPurchases(container) {
             po.receipts = [...(po.receipts || []), {
               grnNo, date, warehouseId: whId, warehouseName: wh?.name || whId,
               qcBy, qcStatus: totalRej > 0 ? 'Partial Reject' : 'QC Passed',
-              note: document.getElementById('grn-note').value.trim(),
+              note: grnNote,
               items: batchLines.map(b => ({ productId: b.productId, name: b.name, warehouseId: b.warehouseId, qty: b.qty, rejectedQty: b.rejectedQty, cost: b.cost }))
             }];
             po.purchaseStage = StockControl.resolvePurchaseStage(po);
             await DB.save('purchases', po);
             await Audit.log('PO_PARTIAL_GRN', 'purchases', `${po.poNo} -> ${grnNo} (${po.receivingStatus})`);
-            Utils.closeModal(); Utils.toast(`Received ${grnNo} (${po.receivingStatus}) & FIFO updated!`);
+            Utils.closeModal(); Utils.toast(`Received ${grnNo} (${po.receivingStatus}) & synced to WMS!`);
+            await window.ERP?.refreshWmsBadges?.();
             renderPurchases(container);
           } catch (err) { Utils.toast(`GRN failed: ${err.message}`, 'error'); }
         };
@@ -697,9 +706,13 @@ export async function renderPurchases(container) {
     }
   };
 
-  /* PO CREATION / EDIT MODAL — RECV NOW QTY ALWAYS VISIBLE */
+  /* PO CREATION / EDIT MODAL — DEFAULT PENDING FOR WMS INBOUND */
   const openPoModal = (existing = null, preloadedItems = null, preloadedNote = '') => {
     const defWh = BranchGuard.getDefaultWarehouseId ? BranchGuard.getDefaultWarehouseId(allWarehouses) : (warehouses[0]?.id || '');
+    const defaultMode = existing
+      ? (existing.receivingStatus === 'Pending' ? 'PENDING' : existing.receivingStatus === 'Partial' ? 'PARTIAL' : 'FULL')
+      : 'PENDING';
+
     const po = existing || {
       date: Utils.today(), supplierId: suppliers[0]?.id || '', warehouseId: defWh,
       taxTierId: taxTiers[0]?.id || '', paymentTermId: payTerms[0]?.id || '',
@@ -707,14 +720,15 @@ export async function renderPurchases(container) {
       receivingStatus: 'Pending', voucherDiscVal: 0, voucherDiscType: 'amt', note: preloadedNote,
       items: preloadedItems || (products[0] ? [{ productId: products[0].id, qty: 10, recvNow: 0, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }] : [])
     };
-    const defaultMode = po.receivingStatus === 'Pending' ? 'PENDING' : po.receivingStatus === 'Partial' ? 'PARTIAL' : 'FULL';
     const lines = JSON.parse(JSON.stringify(po.items || [])).map(l => ({
       ...l,
-      recvNow: l.receivedQty !== undefined ? Number(l.receivedQty) : (defaultMode === 'FULL' ? Number(l.qty || 0) : 0)
+      recvNow: existing
+        ? (l.receivedQty !== undefined ? Number(l.receivedQty) : Number(l.qty || 0))
+        : (defaultMode === 'FULL' ? Number(l.qty || 0) : 0)
     }));
     let userEditedPaid = !!existing;
 
-    Utils.openModal(existing ? `Edit Purchase Order: ${po.poNo}` : 'Create Professional Purchase Order (FIFO)', `
+    Utils.openModal(existing ? `Edit Purchase Order: ${po.poNo}` : 'Create Purchase Order (Routes to WMS Inbound)', `
       <form id="f-po" class="space-y-3" novalidate>
         <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
           <div><label class="text-[11px] font-semibold">Order Date</label><input id="po-date" type="date" class="input-field text-xs" value="${po.date}"></div>
@@ -724,7 +738,7 @@ export async function renderPurchases(container) {
           <div><label class="text-[11px] font-semibold">Payment Term</label><select id="po-term" class="input-field text-xs">${payTerms.map(t => `<option value="${t.id}" data-days="${t.days}" ${t.id === po.paymentTermId ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>
           <div><label class="text-[11px] font-semibold">Receiving Mode (GRN)</label>
             <select id="po-rec-mode" class="input-field text-xs font-semibold text-indigo-700">
-              <option value="PENDING" ${defaultMode === 'PENDING' ? 'selected' : ''}>Order First (Incoming — GRN Later)</option>
+              <option value="PENDING" ${defaultMode === 'PENDING' ? 'selected' : ''}>Order First → WMS Inbound (Default)</option>
               <option value="PARTIAL" ${defaultMode === 'PARTIAL' ? 'selected' : ''}>Partial Receive Now (Per-Item Qty)</option>
               <option value="FULL" ${defaultMode === 'FULL' ? 'selected' : ''}>Receive All Now</option>
             </select>
@@ -810,7 +824,7 @@ export async function renderPurchases(container) {
         const remEl = document.getElementById(`po-rem-${idx}`);
         if (remEl) {
           const left = Math.max(0, qty - recvNow);
-          remEl.textContent = recvNow === 0 ? `Incoming (${qty})` : left > 0 ? `Left: ${left}` : 'Full ✓';
+          remEl.textContent = recvNow === 0 ? `WMS In (${qty})` : left > 0 ? `Left: ${left}` : 'Full ✓';
           remEl.className = `text-[10px] font-bold text-center mt-0.5 ${left > 0 ? 'text-indigo-700' : 'text-emerald-600'}`;
         }
 
@@ -997,10 +1011,12 @@ export async function renderPurchases(container) {
         const paidAmount = Math.min(t.total, Math.max(0, Number(document.getElementById('po-paid').value) || 0));
         const dueAmount = Math.max(0, t.total - paidAmount);
         const paymentStatus = dueAmount <= 0 ? 'Paid' : (paidAmount > 0 ? 'Partial' : 'Unpaid');
+        const poNote = document.getElementById('po-note').value.trim();
 
         if (existing) {
           await reversePoStock(existing);
           await FIFO.removeByRef(existing.poNo);
+          await WMSEngine.removeLogsByRef(existing.poNo);
           const oldPays = await DB.getAll('payments');
           for (const py of oldPays.filter(x => x.refNo === existing.poNo)) await DB.remove('payments', py.id);
         }
@@ -1041,6 +1057,12 @@ export async function renderPurchases(container) {
               productId: bl.productId, warehouseId: wh.id, qty: bl.qty,
               unitCost: bl.cost, date, refNo: poNo, source: receivingStatus === 'Received' ? 'PURCHASE' : `GRN:${grnNo}`
             });
+            const pObj = products.find(x => x.id === bl.productId);
+            await WMSEngine.logMovement({
+              type: 'IN', date, warehouseId: wh.id, warehouseName: wh?.name || wh.id,
+              product: pObj || { id: bl.productId, name: bl.name }, qty: bl.qty,
+              refType: 'PO', refDocNo: `${poNo} (${grnNo})`, note: poNote || `PO received from ${sup?.name || '-'}`
+            });
           }
           receipts.push({
             grnNo, date, warehouseId: wh.id, warehouseName: wh?.name || wh.id,
@@ -1058,7 +1080,7 @@ export async function renderPurchases(container) {
           paymentTermId: document.getElementById('po-term').value,
           paymentMethod: method, paidAmount, dueAmount, paymentStatus,
           receivingStatus, receipts,
-          note: document.getElementById('po-note').value.trim(),
+          note: poNote,
           items: enrichedItems, subtotal: t.subtotal, voucherDiscVal: t.voucherDiscVal,
           voucherDiscType: t.voucherDiscType, voucherDiscAmt: t.voucherDiscAmt, taxAmount: t.taxAmount, total: t.total
         };
@@ -1069,7 +1091,10 @@ export async function renderPurchases(container) {
           await DB.save('payments', { date, refNo: poNo, partyName: sup?.name || '-', direction: 'OUT', method, amount: paidAmount });
         }
         await Audit.log(existing ? 'PO_EDITED' : 'PO_CREATED', 'purchases', `${poNo} (${draftPo.purchaseStage} / ${receivingStatus}) Total: ${t.total}`);
-        Utils.closeModal(); Utils.toast(`PO ${poNo} saved (${draftPo.purchaseStage})!`); renderPurchases(container);
+        Utils.closeModal();
+        Utils.toast(receivingStatus !== 'Received' ? `PO ${poNo} sent to WMS Inbound!` : `PO ${poNo} saved (${draftPo.purchaseStage})!`);
+        await window.ERP?.refreshWmsBadges?.();
+        renderPurchases(container);
       } catch (err) {
         btn.disabled = false;
         btn.innerHTML = `<i class="fa-solid fa-floppy-disk"></i> Save Purchase Order`;
@@ -1138,13 +1163,16 @@ export async function renderPurchases(container) {
     tbody.querySelectorAll('[data-ed-po]').forEach(b => b.onclick = () => openPoModal(purchases.find(x => x.id === b.dataset.edPo)));
     tbody.querySelectorAll('[data-dl-po]').forEach(b => b.onclick = async () => {
       const po = purchases.find(x => x.id === b.dataset.dlPo);
-      if (!po || !confirm(`Delete PO ${po.poNo} and reverse FIFO layers & received stock?`)) return;
+      if (!po || !confirm(`Delete PO ${po.poNo} and reverse FIFO layers, WMS logs & received stock?`)) return;
       await reversePoStock(po);
       await FIFO.removeByRef(po.poNo);
+      await WMSEngine.removeLogsByRef(po.poNo);
       const pays = await DB.getAll('payments');
       for (const py of pays.filter(x => x.refNo === po.poNo)) await DB.remove('payments', py.id);
       await DB.remove('purchases', po.id);
-      Utils.toast('PO deleted & FIFO reversed!'); renderPurchases(container);
+      Utils.toast('PO deleted & reversed!');
+      await window.ERP?.refreshWmsBadges?.();
+      renderPurchases(container);
     });
     Utils.enableTableSort?.(container);
   };
@@ -1167,10 +1195,11 @@ export async function renderPurchases(container) {
       const wh = warehouses.find(w => w.name === r.Warehouse || w.code === r.Warehouse) || warehouses[0];
       const qty = Number(r.Qty) || 0, cost = Number(r.Cost) || prod?.cost || 0;
       if (prod && wh && qty > 0) {
-        const total = qty * cost, poNo = Utils.genDocNo('PO');
+        const total = qty * cost, poNo = Utils.genDocNo('PO'), d = r.Date || Utils.today();
         await adjustWarehouseStock(wh.id, [{ productId: prod.id, qty, cost }], 1);
-        await FIFO.addLayer({ productId: prod.id, warehouseId: wh.id, qty, unitCost: cost, date: r.Date || Utils.today(), refNo: poNo, source: 'PURCHASE' });
-        await DB.save('purchases', { poNo, date: r.Date || Utils.today(), dueDate: r.Date || Utils.today(), supplierId: sup?.id || '', supplierName: sup?.name || '-', warehouseId: wh.id, warehouseName: wh.name, paymentMethod: 'Cash', paidAmount: total, dueAmount: 0, paymentStatus: 'Paid', receivingStatus: 'Received', purchaseStage: 'Completed', receipts: [], items: [{ productId: prod.id, name: prod.name, qty, receivedQty: qty, cost, discVal: 0, discType: 'amt', discAmt: 0 }], subtotal: total, voucherDiscAmt: 0, taxAmount: 0, total });
+        await FIFO.addLayer({ productId: prod.id, warehouseId: wh.id, qty, unitCost: cost, date: d, refNo: poNo, source: 'PURCHASE' });
+        await WMSEngine.logMovement({ type: 'IN', date: d, warehouseId: wh.id, warehouseName: wh.name, product: prod, qty, refType: 'PO', refDocNo: poNo, note: 'Excel Import' });
+        await DB.save('purchases', { poNo, date: d, dueDate: d, supplierId: sup?.id || '', supplierName: sup?.name || '-', warehouseId: wh.id, warehouseName: wh.name, paymentMethod: 'Cash', paidAmount: total, dueAmount: 0, paymentStatus: 'Paid', receivingStatus: 'Received', purchaseStage: 'Completed', receipts: [], items: [{ productId: prod.id, name: prod.name, qty, receivedQty: qty, cost, discVal: 0, discType: 'amt', discAmt: 0 }], subtotal: total, voucherDiscAmt: 0, taxAmount: 0, total });
       }
     }
     renderPurchases(container);
@@ -1200,11 +1229,11 @@ function printPO(po, settings) {
 }
 
 /* =========================================================
-3. PURCHASE RETURNS / DEBIT NOTES (PAGINATED + DEBOUNCED)
+3. PURCHASE RETURNS / DEBIT NOTES (2-WAY WMS SYNC)
    ========================================================= */
 export async function renderPurchaseReturns(container) {
-  const [allReturns, purchases, warehouses, settingsList] = await Promise.all([
-    DB.getAll('returns'), DB.getAll('purchases'), DB.getAll('warehouses'), DB.getAll('settings')
+  const [allReturns, purchases, products, warehouses, settingsList] = await Promise.all([
+    DB.getAll('returns'), DB.getAll('purchases'), DB.getAll('products'), DB.getAll('warehouses'), DB.getAll('settings')
   ]);
   const settings = settingsList[0] || {};
   const purReturns = allReturns.filter(r => r.type === 'PURCHASE_RETURN');
@@ -1234,10 +1263,16 @@ export async function renderPurchaseReturns(container) {
   const reversePurRet = async (ret) => {
     await adjustWarehouseStock(ret.warehouseId, ret.items, 1);
     await FIFO.reverseConsumption(ret.fifoBreakdown || []);
+    await WMSEngine.removeLogsByRef(ret.returnNo);
     if (ret.refundMethod === 'Deduct Supplier Payable') {
       const allPOs = await DB.getAll('purchases');
       const po = allPOs.find(x => x.id === ret.refDocId);
-      if (po) { po.dueAmount = Number(po.dueAmount || 0) + Number(ret.totalAmount || 0); po.paymentStatus = po.dueAmount > 0 ? 'Partial' : 'Paid'; await DB.save('purchases', po); }
+      if (po) {
+        po.dueAmount = Number(po.dueAmount || 0) + Number(ret.totalAmount || 0);
+        po.paymentStatus = po.dueAmount > 0 ? 'Partial' : 'Paid';
+        po.purchaseStage = StockControl.resolvePurchaseStage(po);
+        await DB.save('purchases', po);
+      }
     } else {
       const pays = await DB.getAll('payments');
       for (const py of pays.filter(x => x.refNo === ret.returnNo)) await DB.remove('payments', py.id);
@@ -1307,6 +1342,7 @@ export async function renderPurchaseReturns(container) {
       try {
         const po = purchases.find(d => d.id === document.getElementById('pr-doc').value);
         const whId = document.getElementById('pr-wh').value;
+        const wh = warehouses.find(w => w.id === whId);
         const date = document.getElementById('pr-date').value || Utils.today();
         const method = document.getElementById('pr-meth').value;
         const reason = document.getElementById('pr-reason').value.trim();
@@ -1327,22 +1363,31 @@ export async function renderPurchaseReturns(container) {
 
         if (existing) await reversePurRet(existing);
         const fifoBreakdown = [];
+        const returnNo = existing?.returnNo || Utils.genDocNo('DN');
         for (const ri of retItems) {
           const fRes = await FIFO.consume({ productId: ri.productId, warehouseId: whId, qty: ri.qty, fallbackCost: ri.cost });
           fifoBreakdown.push(...fRes.breakdown);
+          const pObj = products.find(p => p.id === ri.productId);
+          await WMSEngine.logMovement({
+            type: 'OUT', date, warehouseId: whId, warehouseName: wh?.name || whId,
+            product: pObj || { id: ri.productId, name: ri.name }, qty: ri.qty,
+            refType: 'RETURN', refDocNo: `${returnNo} (${po.poNo})`, note: reason
+          });
         }
         await adjustWarehouseStock(whId, retItems, -1);
 
-        const returnNo = existing?.returnNo || Utils.genDocNo('DN');
         if (method === 'Deduct Supplier Payable') {
           po.dueAmount = Math.max(0, Number(po.dueAmount || 0) - totalAmount);
           po.paymentStatus = po.dueAmount <= 0 ? 'Paid' : 'Partial';
+          po.purchaseStage = StockControl.resolvePurchaseStage(po);
           await DB.save('purchases', po);
         } else {
           await DB.save('payments', { date, refNo: returnNo, partyName: `${po.supplierName} (Return)`, direction: 'IN', method, amount: totalAmount });
         }
         await DB.save('returns', { ...(existing || {}), returnNo, date, type: 'PURCHASE_RETURN', refDocId: po.id, refDocNo: po.poNo, partyName: po.supplierName, warehouseId: whId, refundMethod: method, reason, items: retItems, fifoBreakdown, totalAmount });
-        Utils.closeModal(); Utils.toast(`Debit Note ${returnNo} saved!`); renderPurchaseReturns(container);
+        Utils.closeModal(); Utils.toast(`Debit Note ${returnNo} saved & synced to WMS!`);
+        await window.ERP?.refreshWmsBadges?.();
+        renderPurchaseReturns(container);
       } catch (err) { Utils.toast(`Save failed: ${err.message}`, 'error'); }
     };
   };
@@ -1395,7 +1440,9 @@ export async function renderPurchaseReturns(container) {
     tbody.querySelectorAll('[data-dl-pret]').forEach(b => b.onclick = async () => {
       const r = purReturns.find(x => x.id === b.dataset.dlPret);
       if (!r || !confirm(`Delete Debit Note ${r.returnNo} and restore stock?`)) return;
-      await reversePurRet(r); await DB.remove('returns', r.id); renderPurchaseReturns(container);
+      await reversePurRet(r); await DB.remove('returns', r.id);
+      await window.ERP?.refreshWmsBadges?.();
+      renderPurchaseReturns(container);
     });
     tbody.querySelectorAll('[data-pr-pret]').forEach(b => b.onclick = () => {
       const r = purReturns.find(x => x.id === b.dataset.prPret);
