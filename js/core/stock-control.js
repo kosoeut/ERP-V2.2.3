@@ -260,8 +260,11 @@ export const StockControl = {
             <tr>
               <td>${idx + 1}</td>
               <td style="font-family:monospace;">${i.sku || '-'}</td>
-              <td><strong>${i.name || ''}</strong>${i.binCode ? ` <span style="font-size:10px;color:#475569;">[Bin: ${i.binCode}]</span>` : ''}</td>
-              <td>${i.warehouseName || '-'}</td>
+              <td><strong>${i.name || ''}</strong></td>
+              <td>
+                <div>${i.warehouseName || '-'}</div>
+                ${i.binCode ? `<div style="font-size:10px;color:#475569;font-family:monospace;margin-top:2px;">Bin: ${i.binCode}</div>` : ''}
+              </td>
               <td style="text-align:right;font-weight:800;">${i.qty || 0}</td>
             </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;">Package / Parcel</td></tr>'}
         </tbody>
