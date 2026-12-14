@@ -921,10 +921,11 @@ export async function renderSettings(container, initialTab = 'company') {
             <div><label class="font-semibold block mb-0.5">Left Margin (mm)</label><input id="bc-ml" type="number" min="0" max="40" step="0.5" class="input-field text-xs" value="${bc.pageMarginLeftMm}"></div>
             <div><label class="font-semibold block mb-0.5">Barcode Format</label>
               <select id="bc-fmt" class="input-field text-xs">
-                <option value="CODE128" ${bc.barcodeFormat === 'CODE128' ? 'selected' : ''}>CODE128 (Recommended)</option>
-                <option value="CODE39" ${bc.barcodeFormat === 'CODE39' ? 'selected' : ''}>CODE39</option>
-                <option value="EAN13" ${bc.barcodeFormat === 'EAN13' ? 'selected' : ''}>EAN13 (13 digits)</option>
-              </select>
+  <option value="QR" ${bc.barcodeFormat === 'QR' ? 'selected' : ''}>QR Code (Phone Scan — Recommended)</option>
+  <option value="CODE128" ${bc.barcodeFormat === 'CODE128' ? 'selected' : ''}>CODE128 Barcode</option>
+  <option value="CODE39" ${bc.barcodeFormat === 'CODE39' ? 'selected' : ''}>CODE39 Barcode</option>
+  <option value="EAN13" ${bc.barcodeFormat === 'EAN13' ? 'selected' : ''}>EAN13 (13 digits)</option>
+</select>
             </div>
             <div><label class="font-semibold block mb-0.5">Bar Width (px)</label><input id="bc-bw" type="number" min="0.8" max="3" step="0.1" class="input-field text-xs" value="${bc.barWidth}"></div>
             <div><label class="font-semibold block mb-0.5">Barcode Height (px)</label><input id="bc-bh" type="number" min="16" max="80" class="input-field text-xs" value="${bc.barcodeHeightPx}"></div>
