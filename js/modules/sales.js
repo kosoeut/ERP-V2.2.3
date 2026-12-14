@@ -5,6 +5,7 @@ import { BranchGuard } from '../core/branch-guard.js';
 import { TelegramAlert } from '../core/telegram.js';
 import { LoyaltyEngine } from '../core/loyalty-engine.js';
 import { StockControl, SALES_PIPELINE_STAGES } from '../core/stock-control.js';
+import { WMSEngine } from '../core/wms-engine.js';
 import { i18n } from '../core/i18n.js';
 import { Utils } from '../core/utils.js';
 import { ExcelTool } from '../core/excel.js';
@@ -152,6 +153,7 @@ async function rollbackDeliveryAndSync(delivery) {
       }
     }
   }
+  await WMSEngine.removeLogsByRef(delivery.deliveryNo);
   await DB.remove('deliveries', delivery.id);
   let info = null;
   if (delivery.refDocNo) {
@@ -245,7 +247,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
           <div class="flex items-center gap-2">
             <span class="badge ${delBadge} text-xs px-2.5 py-0.5">${f.status === 'Partial' ? 'PARTIAL DELIVERY' : f.status.toUpperCase()}</span>
             <strong class="text-slate-800">Delivered ${f.delivered} / ${f.ordered} pcs</strong>
-            ${f.remaining > 0 ? `<span class="badge bg-rose-100 text-rose-700 font-bold">${f.remaining} pcs Reserved</span>` : `<span class="text-emerald-700 font-bold">All Fulfilled ✓</span>`}
+            ${f.remaining > 0 ? `<span class="badge bg-rose-100 text-rose-700 font-bold">${f.remaining} pcs Reserved (WMS)</span>` : `<span class="text-emerald-700 font-bold">All Fulfilled ✓</span>`}
           </div>
           <span class="font-bold text-slate-600">${f.pct}% (${f.linesDone}/${f.totalLines} items done)</span>
         </div>
@@ -264,7 +266,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
           <div class="text-[11px] text-slate-500">${Number(s.pointsRedeemed || 0) > 0 ? `Used: -${s.pointsRedeemed} pts (${Utils.formatMoney(s.pointsDiscount || 0)})` : 'No pts redeemed'}</div>
         </div>
         <div class="p-3 rounded-xl border bg-slate-50">
-          <div class="text-[10px] font-bold uppercase text-slate-500">Picklists / Waybills</div>
+          <div class="text-[10px] font-bold uppercase text-slate-500">Picklists / Deliveries</div>
           <div class="text-sm font-extrabold text-blue-700 mt-0.5">${relPicks.length} Pick • ${relDels.length} Del</div>
           <div class="text-[11px] text-slate-500">${relRets.length} Return(s) • ${s.deliveryMethod || 'Self-Pickup'}</div>
         </div>
@@ -295,11 +297,11 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
         <div class="space-y-2">
           ${canMargin() ? `<div class="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex justify-between items-center"><div><div class="text-[10px] font-bold uppercase text-emerald-800">FIFO Gross Profit</div><div class="text-slate-500">COGS: ${Utils.formatMoney(totalCogs)}</div></div><div class="text-right"><div class="text-base font-extrabold text-emerald-700">${Utils.formatMoney(gp)}</div><div class="font-bold text-emerald-600">GM: ${gmPct}%</div></div></div>` : ''}
           <div class="card p-3"><div class="font-bold text-slate-700 mb-1">Payments (${relPays.length})</div>${!relPays.length ? '<p class="text-slate-400">No payments yet.</p>' : relPays.map(p => `<div class="flex justify-between py-1 border-b last:border-0"><span>${p.date} • ${p.method}</span><strong class="text-emerald-600">+${Utils.formatMoney(p.amount)}</strong></div>`).join('')}</div>
-          <div class="card p-3"><div class="font-bold text-slate-700 mb-1">Linked Picklists (${relPicks.length}) &amp; Waybills (${relDels.length})</div>
+          <div class="card p-3"><div class="font-bold text-slate-700 mb-1">Linked Picklists (${relPicks.length}) &amp; Deliveries (${relDels.length})</div>
             ${relPicks.map(pk => `<div class="flex justify-between items-center py-1 border-b gap-2"><div><strong class="font-mono text-purple-700">${pk.pickNo}</strong> • <span class="badge bg-purple-100 text-purple-700">${pk.status}</span></div><button type="button" data-pr-pk="${pk.id}" class="text-purple-700 font-semibold hover:underline">Print Picklist</button></div>`).join('')}
             ${!relDels.length && !relPicks.length ? '<p class="text-slate-400">No picklists or dispatches yet.</p>' : relDels.map(d => {
               const dQty = (d.items || []).reduce((a, x) => a + Number(x.qty || 0), 0);
-              return `<div class="flex justify-between items-center py-1.5 border-b last:border-0 gap-2"><div><strong class="font-mono">${d.deliveryNo}</strong> (${d.date}) • <span class="badge bg-slate-100">${d.status}</span> ${dQty} pcs</div><div class="space-x-2 whitespace-nowrap"><button data-wb-rel="${d.id}" class="text-blue-600 font-semibold hover:underline">Waybill</button>${canMod() ? `<button data-del-rel="${d.id}" class="text-rose-600 font-semibold hover:underline">Delete</button>` : ''}</div></div>`;
+              return `<div class="flex justify-between items-center py-1.5 border-b last:border-0 gap-2"><div><strong class="font-mono">${d.deliveryNo}</strong> (${d.date}) • <span class="badge bg-slate-100">${d.status}</span> ${dQty} pcs</div><div class="space-x-2 whitespace-nowrap"><button data-wb-rel="${d.id}" class="text-blue-600 font-semibold hover:underline">Print Doc</button>${canMod() ? `<button data-del-rel="${d.id}" class="text-rose-600 font-semibold hover:underline">Delete</button>` : ''}</div></div>`;
             }).join('')}
           </div>
         </div>
@@ -326,13 +328,14 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
     </div>`, 'xl');
 
   document.querySelectorAll('[data-pr-pk]').forEach(b => b.onclick = () => StockControl.printPicklist(relPicks.find(x => x.id === b.dataset.prPk), settings));
-  document.querySelectorAll('[data-wb-rel]').forEach(b => b.onclick = () => Utils.printDHLWaybill(relDels.find(x => x.id === b.dataset.wbRel), settings));
+  document.querySelectorAll('[data-wb-rel]').forEach(b => b.onclick = () => StockControl.printDeliveryDocument(relDels.find(x => x.id === b.dataset.wbRel), settings));
   document.querySelectorAll('[data-del-rel]').forEach(b => b.onclick = async () => {
     const del = relDels.find(x => x.id === b.dataset.delRel);
     if (!del || !confirm(`Delete Delivery ${del.deliveryNo}? Stock will be restored and ${s.invoiceNo} will roll back.`)) return;
     try {
       const info = await rollbackDeliveryAndSync(del);
       Utils.toast(`Deleted ${del.deliveryNo} → ${s.invoiceNo} is now ${info?.orderStage || info?.status || 'Updated'}`);
+      await window.ERP?.refreshWmsBadges?.();
       onRefresh();
       openSalesInspector(saleId, settings, onEdit, onRefresh);
     } catch (err) { Utils.toast(`Delete failed: ${err.message}`, 'error'); }
@@ -346,6 +349,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
       try {
         const pk = await StockControl.createPicklistFromSale(s, warehouses);
         Utils.toast(`Picklist ${pk.pickNo} created! Opening Picklists...`);
+        await window.ERP?.refreshWmsBadges?.();
         Utils.closeModal();
         window.ERP.navigate('picklists');
       } catch (err) { Utils.toast(`Picklist failed: ${err.message}`, 'error'); }
@@ -405,7 +409,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
             </table>
           </div>
           <div><label class="text-xs font-semibold">Dispatch Notes</label><textarea id="pd-note" rows="2" class="input-field text-xs"></textarea></div>
-          <div class="flex justify-end gap-2 pt-2 border-t"><button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button><button type="submit" class="btn-primary">Confirm Dispatch &amp; Waybill</button></div>
+          <div class="flex justify-end gap-2 pt-2 border-t"><button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button><button type="submit" class="btn-primary">Confirm Dispatch &amp; Delivery Doc</button></div>
         </form>`, 'lg');
 
       document.getElementById('pd-scan-btn').onclick = () => runScan((code) => {
@@ -426,6 +430,8 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
       document.getElementById('f-so-pdel').onsubmit = async (e) => {
         e.preventDefault();
         try {
+          const dispDate = document.getElementById('pd-date').value || Utils.today();
+          const dispNote = document.getElementById('pd-note').value.trim();
           const dispatchLines = [], freshProds = await DB.getAll('products');
           for (const el of document.querySelectorAll('[data-pdq]')) {
             const idx = Number(el.dataset.pdq), dq = Number(el.value || 0);
@@ -436,10 +442,11 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
             BranchGuard.assertWarehouseAccess(whId);
             const prod = freshProds.find(p => p.id === orig.productId);
             if (Number(prod?.stock?.[whId] || 0) < dq) return Utils.toast(`Insufficient stock for ${orig.name}`, 'error');
-            dispatchLines.push({ lineIndex: idx, productId: orig.productId, name: orig.name, warehouseId: whId, warehouseName: warehouses.find(w => w.id === whId)?.name || whId, qty: dq, cost: prod?.cost || 0 });
+            dispatchLines.push({ lineIndex: idx, productId: orig.productId, sku: prod?.sku || orig.sku || '', name: orig.name, warehouseId: whId, warehouseName: warehouses.find(w => w.id === whId)?.name || whId, qty: dq, cost: prod?.cost || 0 });
           }
           if (!dispatchLines.length) return Utils.toast('Enter delivery qty for at least one item', 'error');
 
+          const delNo = Utils.genDocNo('DEL');
           let batchCogs = 0; const batchBreakdown = [];
           for (const dl of dispatchLines) {
             const fRes = await FIFO.consume({ productId: dl.productId, warehouseId: dl.warehouseId, qty: dl.qty, fallbackCost: dl.cost });
@@ -448,6 +455,11 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
             if (p) { p.stock[dl.warehouseId] = Number(p.stock[dl.warehouseId] || 0) - dl.qty; await DB.save('products', p); }
             f.normalized[dl.lineIndex].deliveredQty += dl.qty;
             f.normalized[dl.lineIndex].fifoLineCost = Number(f.normalized[dl.lineIndex].fifoLineCost || 0) + fRes.totalCost;
+            await WMSEngine.logMovement({
+              type: 'OUT', date: dispDate, warehouseId: dl.warehouseId, warehouseName: dl.warehouseName,
+              product: p || { id: dl.productId, name: dl.name, sku: dl.sku }, qty: dl.qty,
+              refType: 'SO', refDocNo: `${s.invoiceNo} (${delNo})`, note: dispNote || `Dispatched to ${s.customerName}`
+            });
           }
           const newSt = getFulfillmentStats(f.normalized);
           s.items = f.normalized;
@@ -457,17 +469,18 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
           s.fifoBreakdown = [...(s.fifoBreakdown || []), ...batchBreakdown];
           await DB.save('sales', s);
 
-          const delNo = Utils.genDocNo('DEL');
           await DB.save('deliveries', {
             deliveryNo: delNo, trackingNo: `AWB${Date.now().toString().slice(-8)}`,
-            date: document.getElementById('pd-date').value || Utils.today(),
+            date: dispDate,
             refDocNo: s.invoiceNo, customerName: s.customerName, customerPhone: '', address: s.deliveryAddress || '',
             method: document.getElementById('pd-meth').value.trim(), driverName: document.getElementById('pd-drv').value.trim(),
             deliveryFee: 0, codAmount: Number(s.dueAmount || 0), pieces: dispatchLines.reduce((a, x) => a + x.qty, 0),
             weightKg: 1, status: 'Dispatched', items: dispatchLines, fifoCogs: batchCogs, fifoBreakdown: batchBreakdown,
-            notes: document.getElementById('pd-note').value.trim()
+            notes: dispNote
           });
-          Utils.closeModal(); Utils.toast(`Dispatched ${delNo} (${newSt.status} ${newSt.delivered}/${newSt.ordered})!`); onRefresh();
+          Utils.closeModal(); Utils.toast(`Dispatched ${delNo} & synced to WMS!`);
+          await window.ERP?.refreshWmsBadges?.();
+          onRefresh();
         } catch (err) { Utils.toast(`Dispatch failed: ${err.message}`, 'error'); }
       };
     };
@@ -475,7 +488,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
 }
 
 /* =========================================================
-1. PROFESSIONAL SALES ORDERS (PAGINATED + LOYALTY + PIPELINE)
+1. PROFESSIONAL SALES ORDERS (DEFAULT PENDING FOR WMS OUTBOUND)
    ========================================================= */
 export async function renderSales(container) {
   const [allSales, customers, tiers, products, allWarehouses, promos, taxTiers, payTerms, payMethods, picklists, deliveries, settingsList] = await Promise.all([
@@ -539,23 +552,26 @@ export async function renderSales(container) {
 
   const openSalesOrderModal = (existing = null, preloadedItems = null, preloadedNote = '') => {
     const defWh = BranchGuard.getDefaultWarehouseId(allWarehouses);
+    const defaultDelNow = existing ? undefined : 0; // Default to WMS Outbound queue for new SOs
     const initItems = existing
       ? (existing.items || []).map(i => ({ ...i, deliverNowQty: i.deliveredQty !== undefined ? Number(i.deliveredQty) : Number(i.qty || 0) }))
-      : (preloadedItems || (products[0] ? [{ productId: products[0].id, warehouseId: defWh, qty: 1, deliverNowQty: 1, price: products[0].price, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }] : [])).map(i => ({ ...i, deliverNowQty: i.deliverNowQty !== undefined ? i.deliverNowQty : Number(i.qty || 1) }));
+      : (preloadedItems || (products[0] ? [{ productId: products[0].id, warehouseId: defWh, qty: 1, deliverNowQty: 0, price: products[0].price, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }] : [])).map(i => ({ ...i, deliverNowQty: defaultDelNow !== undefined ? defaultDelNow : (i.deliverNowQty ?? 0) }));
 
     const so = existing || {
       date: Utils.today(), customerId: customers[0]?.id || '', taxTierId: taxTiers[1]?.id || taxTiers[0]?.id || '',
       paymentTermId: payTerms[0]?.id || '', paymentMethod: payMethods[0]?.name || 'Cash', promoId: '',
       voucherDiscVal: 0, voucherDiscType: 'amt', pointsRedeemed: 0,
-      deliveryMethod: 'Self-Pickup', deliveryAddress: '', deliveryFee: 0,
+      deliveryMethod: 'Company Delivery Van', deliveryAddress: '', deliveryFee: 0,
       paidAmount: 0, note: preloadedNote
     };
     const lines = JSON.parse(JSON.stringify(initItems));
     const initSt = getFulfillmentStats(lines.map(l => ({ qty: l.qty, deliveredQty: l.deliverNowQty })));
-    const initMode = existing ? (initSt.status === 'Delivered' ? 'FULL' : initSt.status === 'Pending' ? 'PENDING' : 'PARTIAL') : 'FULL';
+    const initMode = existing
+      ? (initSt.status === 'Delivered' ? 'FULL' : initSt.status === 'Pending' ? 'PENDING' : 'PARTIAL')
+      : 'PENDING';
     let userEditedPaid = !!existing;
 
-    Utils.openModal(existing ? `Edit Sales Order: ${so.invoiceNo}` : 'Create Professional Sales Order', `
+    Utils.openModal(existing ? `Edit Sales Order: ${so.invoiceNo}` : 'Create Sales Order (Routes to WMS Outbound)', `
       <form id="f-so" class="space-y-3" novalidate>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5">
           <div><label class="text-[11px] font-semibold">Order Date</label><input id="so-date" type="date" class="input-field text-xs" value="${so.date}"></div>
@@ -572,9 +588,9 @@ export async function renderSales(container) {
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-xs font-bold text-slate-700"><i class="fa-solid fa-boxes-stacked mr-1 text-blue-600"></i> Line Items</span>
             <select id="so-fulfill-mode" class="input-field text-xs py-1 font-semibold text-blue-700" style="width:auto;">
-              <option value="FULL" ${initMode === 'FULL' ? 'selected' : ''}>Deliver All Now</option>
+              <option value="PENDING" ${initMode === 'PENDING' ? 'selected' : ''}>Reserve → WMS Outbound (Default)</option>
               <option value="PARTIAL" ${initMode === 'PARTIAL' ? 'selected' : ''}>Partial Delivery Now (Per-Item)</option>
-              <option value="PENDING" ${initMode === 'PENDING' ? 'selected' : ''}>Reserve Only (Picklist / Deliver Later)</option>
+              <option value="FULL" ${initMode === 'FULL' ? 'selected' : ''}>Deliver All Now</option>
             </select>
           </div>
           <div class="flex gap-1.5">
@@ -592,7 +608,7 @@ export async function renderSales(container) {
         <div id="so-del-preview" class="text-xs font-semibold px-3 py-2 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 flex flex-wrap justify-between items-center gap-2"></div>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-slate-50 rounded-xl border">
           <div class="space-y-2">
-            <div><label class="text-[11px] font-semibold">Delivery Option</label><select id="so-del-meth" class="input-field text-xs"><option value="Self-Pickup" ${so.deliveryMethod === 'Self-Pickup' ? 'selected' : ''}>Self-Pickup</option><option value="Cross-Location Pickup" ${so.deliveryMethod === 'Cross-Location Pickup' ? 'selected' : ''}>Cross-Location Pickup</option><option value="Company Delivery Van" ${so.deliveryMethod === 'Company Delivery Van' ? 'selected' : ''}>Company Delivery Van</option><option value="Courier / Express" ${so.deliveryMethod === 'Courier / Express' ? 'selected' : ''}>Courier / Express</option></select></div>
+            <div><label class="text-[11px] font-semibold">Delivery Option</label><select id="so-del-meth" class="input-field text-xs"><option value="Company Delivery Van" ${so.deliveryMethod === 'Company Delivery Van' ? 'selected' : ''}>Company Delivery Van</option><option value="Self-Pickup" ${so.deliveryMethod === 'Self-Pickup' ? 'selected' : ''}>Self-Pickup</option><option value="Cross-Location Pickup" ${so.deliveryMethod === 'Cross-Location Pickup' ? 'selected' : ''}>Cross-Location Pickup</option><option value="Courier / Express" ${so.deliveryMethod === 'Courier / Express' ? 'selected' : ''}>Courier / Express</option></select></div>
             <div><label class="text-[11px] font-semibold">Delivery Fee</label><input id="so-del-fee" type="number" min="0" step="any" class="input-field text-xs" value="${so.deliveryFee || 0}"></div>
           </div>
           <div class="md:col-span-2"><label class="text-[11px] font-semibold">Delivery Address</label><textarea id="so-del-addr" rows="3" class="input-field text-xs">${so.deliveryAddress || ''}</textarea></div>
@@ -607,7 +623,6 @@ export async function renderSales(container) {
               }).join('')}</select></div>
             </div>
 
-            <!-- v2.2 Member Loyalty Points Redeem & Earn Box -->
             <div id="so-loyalty-box" class="${loyaltyCfg.enabled ? '' : 'hidden'} p-2.5 rounded-xl bg-purple-50/70 border border-purple-200 space-y-2 text-xs">
               <div class="flex justify-between items-center">
                 <span class="font-bold text-purple-900"><i class="fa-solid fa-crown text-amber-500 mr-1"></i>Member Points Redemption</span>
@@ -693,7 +708,7 @@ export async function renderSales(container) {
         if (cell) cell.textContent = Utils.formatMoney(net);
         const remHint = document.getElementById(`so-rem-${idx}`), rem = Math.max(0, qty - delNow);
         if (remHint) {
-          remHint.textContent = delNow === 0 ? `Reserve (${qty})` : rem > 0 ? `Left: ${rem}` : 'Full ✓';
+          remHint.textContent = delNow === 0 ? `WMS Out (${qty})` : rem > 0 ? `Left: ${rem}` : 'Full ✓';
           remHint.className = `text-[10px] font-bold mt-0.5 text-center ${rem > 0 ? 'text-amber-700' : 'text-emerald-600'}`;
         }
         const bomBox = document.getElementById(`so-bom-parts-${idx}`);
@@ -709,8 +724,8 @@ export async function renderSales(container) {
       });
 
       const remTotal = Math.max(0, totalOrdQty - totalDelNow);
-      const label = totalDelNow <= 0 ? 'Reserved (Hold All — Ready for Picklist)' : remTotal > 0 ? `Partial Delivery (${totalDelNow}/${totalOrdQty} now • ${remTotal} reserved)` : `Full Delivery (${totalDelNow} pcs delivered now)`;
-      document.getElementById('so-del-preview').innerHTML = `<span><i class="fa-solid fa-truck-fast mr-1.5"></i>${label}</span>${totalDelNow > 0 ? `<span class="badge bg-blue-600 text-white">Delivery Note: ${totalDelNow} pcs</span>` : `<span class="badge bg-amber-100 text-amber-800">Stock Reserved</span>`}`;
+      const label = totalDelNow <= 0 ? 'Reserved → Sent to WMS Outbound Queue' : remTotal > 0 ? `Partial Delivery (${totalDelNow}/${totalOrdQty} now • ${remTotal} in WMS)` : `Full Delivery (${totalDelNow} pcs delivered now)`;
+      document.getElementById('so-del-preview').innerHTML = `<span><i class="fa-solid fa-truck-fast mr-1.5"></i>${label}</span>${totalDelNow > 0 ? `<span class="badge bg-blue-600 text-white">Delivery Doc: ${totalDelNow} pcs</span>` : `<span class="badge bg-amber-100 text-amber-800">WMS Outbound Queue</span>`}`;
       const alertBox = document.getElementById('so-stock-alert');
       if (stockErrors.length) { alertBox.classList.remove('hidden'); alertBox.innerHTML = stockErrors.map(e => `• ${e}`).join('<br/>'); } else alertBox.classList.add('hidden');
 
@@ -722,21 +737,10 @@ export async function renderSales(container) {
         : 0;
       const beforePoints = Math.max(0, afterVoucher - promoDisc);
 
-      // Loyalty Redemption & Earn Preview
       const effCust = getEffectiveCustomer();
       const reqRedeem = Math.max(0, Math.floor(Number(document.getElementById('so-redeem-pts')?.value || 0)));
-      const redCheck = LoyaltyEngine.validateRedemption({
-        requestedPoints: reqRedeem,
-        customer: effCust,
-        payableAmount: beforePoints,
-        settings
-      });
-      const maxCheck = LoyaltyEngine.validateRedemption({
-        requestedPoints: effCust?.pointsBalance || 0,
-        customer: effCust,
-        payableAmount: beforePoints,
-        settings
-      });
+      const redCheck = LoyaltyEngine.validateRedemption({ requestedPoints: reqRedeem, customer: effCust, payableAmount: beforePoints, settings });
+      const maxCheck = LoyaltyEngine.validateRedemption({ requestedPoints: effCust?.pointsBalance || 0, customer: effCust, payableAmount: beforePoints, settings });
       lastMaxRedeemable = maxCheck.maxAllowedPoints;
 
       const pointsRedeemed = redCheck.validPoints;
@@ -745,14 +749,7 @@ export async function renderSales(container) {
       const tax = Math.round(taxable * (taxRate / 100));
       const grandTotal = Math.round(taxable + tax + deliveryFee);
 
-      const earnPreview = LoyaltyEngine.calculateEarnPreview({
-        netSpend: taxable,
-        customer: effCust,
-        selectedPromo: promo,
-        allPromos: activePromos,
-        date: orderDate,
-        settings
-      });
+      const earnPreview = LoyaltyEngine.calculateEarnPreview({ netSpend: taxable, customer: effCust, selectedPromo: promo, allPromos: activePromos, date: orderDate, settings });
 
       const balLbl = document.getElementById('so-mbr-bal-lbl');
       const earnLbl = document.getElementById('so-earn-preview');
@@ -803,7 +800,7 @@ export async function renderSales(container) {
             <td class="p-1.5"><select data-sp="${idx}" class="input-field line-prod-select text-xs py-1">${products.map(p => `<option value="${p.id}" ${p.id === l.productId ? 'selected' : ''}>${p.type === 'bom' ? '[BOM] ' : ''}${p.name} (${p.sku})</option>`).join('')}</select>${l.fromBom ? `<span class="inline-block mt-1 text-[10px] text-purple-600 font-semibold">Part of BOM: ${l.fromBom}</span>` : ''}${buildBomPreviewBox(prod, l.qty, idx, 'so', products, warehouses)}</td>
             <td class="p-1.5"><select data-sw="${idx}" class="input-field line-wh-select text-xs py-1">${warehouses.map(w => `<option value="${w.id}" ${w.id === l.warehouseId ? 'selected' : ''}>${w.code || w.name} (Stk: ${getAvail(l.productId, w.id)})</option>`).join('')}</select></td>
             <td class="p-1.5"><input type="number" min="1" step="any" data-sq="${idx}" class="input-field line-qty-input text-xs py-1" value="${l.qty}"></td>
-            <td class="p-1.5"><input type="number" min="0" max="${l.qty}" step="any" data-sdn="${idx}" class="input-field line-qty-input text-xs py-1 border-blue-300 font-bold text-blue-700" value="${l.deliverNowQty ?? l.qty}"><div id="so-rem-${idx}" class="text-[10px] text-center mt-0.5"></div></td>
+            <td class="p-1.5"><input type="number" min="0" max="${l.qty}" step="any" data-sdn="${idx}" class="input-field line-qty-input text-xs py-1 border-blue-300 font-bold text-blue-700" value="${l.deliverNowQty ?? 0}"><div id="so-rem-${idx}" class="text-[10px] text-center mt-0.5"></div></td>
             <td class="p-1.5"><input type="number" min="0" step="any" data-spr="${idx}" class="input-field line-price-input text-xs py-1" value="${l.price}"></td>
             <td class="p-1.5"><div class="disc-combo"><input type="number" min="0" step="any" data-sdv="${idx}" class="input-field text-xs py-1" value="${l.discVal || 0}"><select data-sdt="${idx}" class="input-field text-xs py-1"><option value="amt" ${l.discType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${l.discType === 'pct' ? 'selected' : ''}>%</option></select></div></td>
             <td class="p-1.5 text-right font-bold whitespace-nowrap pt-2.5" id="so-lt-${idx}">0</td>
@@ -876,11 +873,10 @@ export async function renderSales(container) {
     document.getElementById('so-add-ln').onclick = () => {
       if (!products.length) return Utils.toast('Add products first', 'error');
       const p = products[0], bestWh = warehouses.find(w => Number(p.stock?.[w.id] || 0) > 0) || warehouses[0];
-      lines.push({ productId: p.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: document.getElementById('so-fulfill-mode').value === 'PENDING' ? 0 : 1, discVal: 0, discType: 'amt' });
+      lines.push({ productId: p.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: document.getElementById('so-fulfill-mode').value === 'FULL' ? 1 : 0, discVal: 0, discType: 'amt' });
       renderLines(true);
     };
     document.getElementById('so-scan-add').onclick = () => runScan((code) => {
-      // Allow scanning a Member Card QR/Barcode to select customer
       const mbrHit = customers.find(c => c.memberCode && String(c.memberCode).toLowerCase() === String(code || '').trim().toLowerCase());
       if (mbrHit) {
         document.getElementById('so-cust').value = mbrHit.id;
@@ -893,12 +889,12 @@ export async function renderSales(container) {
       const existingLine = lines.find(l => l.productId === m.id);
       if (existingLine) {
         existingLine.qty = Number(existingLine.qty || 0) + 1;
-        if (mode !== 'PENDING') existingLine.deliverNowQty = Math.min(existingLine.qty, Number(existingLine.deliverNowQty || 0) + 1);
+        if (mode === 'FULL') existingLine.deliverNowQty = existingLine.qty;
         Utils.toast(`+1 Qty: ${m.name} (Total: ${existingLine.qty})`);
         renderLines(false);
       } else {
         const bestWh = warehouses.find(w => Number(m.stock?.[w.id] || 0) > 0) || warehouses[0];
-        lines.push({ productId: m.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: mode === 'PENDING' ? 0 : 1, discVal: 0, discType: 'amt' });
+        lines.push({ productId: m.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: mode === 'FULL' ? 1 : 0, discVal: 0, discType: 'amt' });
         Utils.toast(`Added: ${m.name}`);
         renderLines(true);
       }
@@ -920,6 +916,7 @@ export async function renderSales(container) {
         const paidAmount = Math.min(totals.grandTotal, Math.max(0, Number(document.getElementById('so-paid').value) || 0));
         const dueAmount = Math.max(0, totals.grandTotal - paidAmount);
         const paymentStatus = dueAmount <= 0 ? 'Paid' : (paidAmount > 0 ? 'Partial' : 'Unpaid');
+        const soNote = document.getElementById('so-note').value.trim();
 
         if (dueAmount > 0 && cust?.id) {
           const chk = await checkSafeCreditOrder({ customerId: cust.id, newDueAmount: dueAmount, excludeSaleId: existing?.id || null });
@@ -936,11 +933,17 @@ export async function renderSales(container) {
           await LoyaltyEngine.reverseSalePoints(existing, settings);
           await adjustStock(existing.items, 1);
           await FIFO.reverseConsumption(existing.fifoBreakdown || []);
+          await WMSEngine.removeLogsByRef(existing.invoiceNo);
           const [oldPays, oldDels] = await Promise.all([DB.getAll('payments'), DB.getAll('deliveries')]);
           for (const py of oldPays.filter(x => x.refNo === existing.invoiceNo)) await DB.remove('payments', py.id);
-          for (const dl of oldDels.filter(x => x.refDocNo === existing.invoiceNo)) await DB.remove('deliveries', dl.id);
+          for (const dl of oldDels.filter(x => x.refDocNo === existing.invoiceNo)) {
+            await WMSEngine.removeLogsByRef(dl.deliveryNo);
+            await DB.remove('deliveries', dl.id);
+          }
         }
 
+        const invoiceNo = existing?.invoiceNo || Utils.genDocNo('INV');
+        const delNo = Utils.genDocNo('DEL');
         let fifoCogs = 0; const fifoBreakdown = [], enrichedItems = [], dispatchBatchItems = [];
         for (let idx = 0; idx < validLines.length; idx++) {
           const l = validLines[idx], prod = products.find(p => p.id === l.productId), wh = warehouses.find(w => w.id === l.warehouseId);
@@ -950,7 +953,12 @@ export async function renderSales(container) {
           if (delQty > 0) {
             const fRes = await FIFO.consume({ productId: l.productId, warehouseId: l.warehouseId, qty: delQty, fallbackCost: unitCost });
             lineCogs = fRes.totalCost; unitCost = fRes.avgUnitCost; fifoCogs += fRes.totalCost; fifoBreakdown.push(...fRes.breakdown);
-            dispatchBatchItems.push({ lineIndex: idx, productId: l.productId, name: prod?.name || '', warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId, qty: delQty, cost: unitCost });
+            dispatchBatchItems.push({ lineIndex: idx, productId: l.productId, sku: prod?.sku || '', name: prod?.name || '', warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId, qty: delQty, cost: unitCost });
+            await WMSEngine.logMovement({
+              type: 'OUT', date, warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId,
+              product: prod || { id: l.productId, name: l.name }, qty: delQty,
+              refType: 'SO', refDocNo: `${invoiceNo} (${delNo})`, note: soNote || `Sold to ${cust?.name || 'Walk-in'}`
+            });
           }
           enrichedItems.push({ ...l, qty: Number(l.qty), deliveredQty: delQty, price: Number(l.price || 0), sku: prod?.sku || '', name: prod?.name || '', warehouseName: wh?.name || l.warehouseId, cost: unitCost, fifoLineCost: lineCogs });
         }
@@ -959,7 +967,6 @@ export async function renderSales(container) {
         const fStats = getFulfillmentStats(enrichedItems);
         const distinctWhs = [...new Set(enrichedItems.map(i => i.warehouseId))];
         const emp = window.ERP?.currentEmployee;
-        const invoiceNo = existing?.invoiceNo || Utils.genDocNo('INV');
         const initialOrderStage = dispatchBatchItems.length ? 'Delivery Note' : 'Confirmed';
 
         const record = await DB.save('sales', {
@@ -969,7 +976,7 @@ export async function renderSales(container) {
           employeeId: emp?.id || '', employeeName: emp?.name || 'Admin', commissionAmount: totals.grandTotal * ((Number(emp?.commissionPct) || 0) / 100),
           taxTierId: document.getElementById('so-tax').value, paymentTermId: document.getElementById('so-term').value, promoId: document.getElementById('so-promo').value,
           deliveryMethod: document.getElementById('so-del-meth').value, deliveryAddress: document.getElementById('so-del-addr').value.trim(),
-          paymentMethod: method, paidAmount, dueAmount, paymentStatus, note: document.getElementById('so-note').value.trim(),
+          paymentMethod: method, paidAmount, dueAmount, paymentStatus, note: soNote,
           items: enrichedItems, fifoCogs, fifoBreakdown, subtotal: totals.subtotal, totalLineDisc: totals.totalLineDisc, tierDisc: totals.tierDisc,
           voucherDiscVal: totals.voucherDiscVal, voucherDiscType: totals.voucherDiscType, voucherDiscAmt: totals.voucherDiscAmt, promoDisc: totals.promoDisc,
           pointsRedeemed: totals.pointsRedeemed, pointsDiscount: totals.pointsDiscount, pointsEarned: totals.pointsEarned,
@@ -980,28 +987,27 @@ export async function renderSales(container) {
 
         if (cust?.id) {
           await LoyaltyEngine.applySalePoints({
-            sale: record,
-            customerId: cust.id,
-            pointsEarned: totals.pointsEarned,
-            pointsRedeemed: totals.pointsRedeemed,
-            redeemDiscount: totals.pointsDiscount,
-            promoNote: totals.pointsPromoNote,
-            settings
+            sale: record, customerId: cust.id, pointsEarned: totals.pointsEarned,
+            pointsRedeemed: totals.pointsRedeemed, redeemDiscount: totals.pointsDiscount,
+            promoNote: totals.pointsPromoNote, settings
           });
         }
 
         if (dispatchBatchItems.length) {
           await DB.save('deliveries', {
-            deliveryNo: Utils.genDocNo('DEL'), trackingNo: `AWB${Date.now().toString().slice(-8)}`, date, refDocNo: invoiceNo,
+            deliveryNo: delNo, trackingNo: `AWB${Date.now().toString().slice(-8)}`, date, refDocNo: invoiceNo,
             customerName: record.customerName, customerPhone: cust?.phone || '', address: record.deliveryAddress || cust?.address || '',
             method: record.deliveryMethod, deliveryFee: totals.deliveryFee, codAmount: dueAmount, isCrossLocation: record.isCrossLocation,
             status: 'Pending', driverName: '', pieces: dispatchBatchItems.reduce((a, i) => a + i.qty, 0), weightKg: 1,
             items: dispatchBatchItems, fifoCogs, fifoBreakdown, notes: record.note || ''
           });
         }
-        await Audit.log(existing ? 'SALE_EDITED' : 'SALE_CREATED', 'sales', `${invoiceNo} (${initialOrderStage}, +${totals.pointsEarned}/-${totals.pointsRedeemed} pts)`);
+        await Audit.log(existing ? 'SALE_EDITED' : 'SALE_CREATED', 'sales', `${invoiceNo} (${initialOrderStage})`);
         if (!existing) sendTelegramSaleSafe(record);
-        Utils.closeModal(); Utils.toast(`Sales Order ${invoiceNo} saved!`); renderSales(container);
+        Utils.closeModal();
+        Utils.toast(fStats.status !== 'Delivered' ? `SO ${invoiceNo} reserved & sent to WMS Outbound!` : `Sales Order ${invoiceNo} saved!`);
+        await window.ERP?.refreshWmsBadges?.();
+        renderSales(container);
       } catch (err) {
         btn.disabled = false; btn.innerHTML = `<i class="fa-solid fa-check"></i> Save Sales Order`;
         Utils.toast(`Save failed: ${err.message}`, 'error');
@@ -1021,7 +1027,7 @@ export async function renderSales(container) {
         <div class="text-[10px] text-slate-400">${f.totalLines} item(s)${Number(s.pointsEarned || 0) > 0 ? ` • <span class="text-purple-700 font-bold">+${s.pointsEarned} pts</span>` : ''}${Number(s.pointsRedeemed || 0) > 0 ? ` • <span class="text-rose-600 font-bold">-${s.pointsRedeemed} pts</span>` : ''}</div>
       </td>
       <td class="p-3">
-        <div class="flex items-center gap-1.5 flex-wrap"><span class="badge ${stBadge.cls}">${stageId}</span><span class="text-[11px] font-bold">${f.delivered}/${f.ordered}</span>${f.remaining > 0 ? `<span class="text-[10px] font-bold text-amber-700">(${f.remaining} res)</span>` : ''}</div>
+        <div class="flex items-center gap-1.5 flex-wrap"><span class="badge ${stBadge.cls}">${stageId}</span><span class="text-[11px] font-bold">${f.delivered}/${f.ordered}</span>${f.remaining > 0 ? `<span class="text-[10px] font-bold text-amber-700">(${f.remaining} WMS)</span>` : ''}</div>
         <div class="w-28 h-1.5 bg-slate-200 rounded-full overflow-hidden mt-1"><div class="h-full ${barCls}" style="width:${f.pct}%"></div></div>
       </td>
       <td class="p-3"><span class="badge ${Number(s.dueAmount) > 0 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}">${s.paymentStatus || 'Paid'} ${Number(s.dueAmount) > 0 ? `(Due: ${Utils.formatMoney(s.dueAmount)})` : ''}</span></td>
@@ -1061,13 +1067,19 @@ export async function renderSales(container) {
     tbody.querySelectorAll('[data-ed-so]').forEach(b => b.onclick = () => openSalesOrderModal(sales.find(x => x.id === b.dataset.edSo)));
     tbody.querySelectorAll('[data-dl-so]').forEach(b => b.onclick = async () => {
       const s = sales.find(x => x.id === b.dataset.dlSo);
-      if (!s || !confirm(`Delete Sales Order ${s.invoiceNo} and restore stock, FIFO & loyalty points?`)) return;
+      if (!s || !confirm(`Delete Sales Order ${s.invoiceNo} and restore stock, FIFO, WMS logs & loyalty points?`)) return;
       await LoyaltyEngine.reverseSalePoints(s, settings);
       await adjustStock(s.items, 1); await FIFO.reverseConsumption(s.fifoBreakdown || []);
+      await WMSEngine.removeLogsByRef(s.invoiceNo);
       const [pays, dels] = await Promise.all([DB.getAll('payments'), DB.getAll('deliveries')]);
       for (const py of pays.filter(x => x.refNo === s.invoiceNo)) await DB.remove('payments', py.id);
-      for (const dl of dels.filter(x => x.refDocNo === s.invoiceNo)) await DB.remove('deliveries', dl.id);
-      await DB.remove('sales', s.id); Utils.toast('Sales Order deleted!'); renderSales(container);
+      for (const dl of dels.filter(x => x.refDocNo === s.invoiceNo)) {
+        await WMSEngine.removeLogsByRef(dl.deliveryNo);
+        await DB.remove('deliveries', dl.id);
+      }
+      await DB.remove('sales', s.id); Utils.toast('Sales Order deleted!');
+      await window.ERP?.refreshWmsBadges?.();
+      renderSales(container);
     });
     Utils.enableTableSort?.(container);
   };
@@ -1084,10 +1096,12 @@ export async function renderSales(container) {
       const prod = products.find(p => p.sku === r.SKU || p.name === r.ProductName), cust = customers.find(c => c.name === r.Customer) || customers[0], wh = warehouses.find(w => w.name === r.Warehouse || w.code === r.Warehouse) || warehouses[0];
       const qty = Number(r.Qty) || 0, price = Number(r.Price) || prod?.price || 0;
       if (prod && wh && qty > 0) {
-        const total = qty * price, fRes = await FIFO.consume({ productId: prod.id, warehouseId: wh.id, qty, fallbackCost: prod.cost || 0 });
+        const total = qty * price, invNo = Utils.genDocNo('INV'), d = r.Date || Utils.today();
+        const fRes = await FIFO.consume({ productId: prod.id, warehouseId: wh.id, qty, fallbackCost: prod.cost || 0 });
         const items = [{ productId: prod.id, name: prod.name, warehouseId: wh.id, warehouseName: wh.name, qty, deliveredQty: qty, price, cost: fRes.avgUnitCost, fifoLineCost: fRes.totalCost, discVal: 0, discType: 'amt', discAmt: 0 }];
         await adjustStock(items, -1);
-        await DB.save('sales', { invoiceNo: Utils.genDocNo('INV'), date: r.Date || Utils.today(), dueDate: r.Date || Utils.today(), warehouseId: wh.id, deliveryStatus: 'Delivered', orderStage: 'Delivered', customerId: cust?.id || '', customerName: cust?.name || 'Walk-in', paymentMethod: 'Cash', paidAmount: total, dueAmount: 0, paymentStatus: 'Paid', deliveryMethod: 'Self-Pickup', items, fifoCogs: fRes.totalCost, fifoBreakdown: fRes.breakdown, subtotal: total, tierDisc: 0, voucherDiscAmt: 0, promoDisc: 0, pointsEarned: 0, pointsRedeemed: 0, pointsDiscount: 0, tax: 0, deliveryFee: 0, grandTotal: total });
+        await WMSEngine.logMovement({ type: 'OUT', date: d, warehouseId: wh.id, warehouseName: wh.name, product: prod, qty, refType: 'SO', refDocNo: invNo, note: 'Excel Import' });
+        await DB.save('sales', { invoiceNo: invNo, date: d, dueDate: d, warehouseId: wh.id, deliveryStatus: 'Delivered', orderStage: 'Delivered', customerId: cust?.id || '', customerName: cust?.name || 'Walk-in', paymentMethod: 'Cash', paidAmount: total, dueAmount: 0, paymentStatus: 'Paid', deliveryMethod: 'Self-Pickup', items, fifoCogs: fRes.totalCost, fifoBreakdown: fRes.breakdown, subtotal: total, tierDisc: 0, voucherDiscAmt: 0, promoDisc: 0, pointsEarned: 0, pointsRedeemed: 0, pointsDiscount: 0, tax: 0, deliveryFee: 0, grandTotal: total });
       }
     }
     renderSales(container);
@@ -1271,7 +1285,7 @@ export async function renderQuotations(container) {
     tbody.querySelectorAll('[data-cv-qt]').forEach(b => b.onclick = async () => {
       const q = quotations.find(x => x.id === b.dataset.cvQt); if (!q) return;
       q.status = 'Converted'; await DB.save('quotations', q);
-      window.ERP.pendingOrderExplosion = { targetRoute: 'sales', bomName: `Quotation ${q.quoteNo}`, items: (q.items || []).map(i => ({ ...i, warehouseId: warehouses[0]?.id || '', deliverNowQty: Number(i.qty || 1) })) };
+      window.ERP.pendingOrderExplosion = { targetRoute: 'sales', bomName: `Quotation ${q.quoteNo}`, items: (q.items || []).map(i => ({ ...i, warehouseId: warehouses[0]?.id || '', deliverNowQty: 0 })) };
       window.ERP.navigate('sales');
     });
     Utils.enableTableSort?.(container);
@@ -1285,10 +1299,10 @@ export async function renderQuotations(container) {
 }
 
 /* =========================================================
-3. SALES RETURNS (PAGINATED + DEBOUNCED)
+3. SALES RETURNS (2-WAY WMS SYNC)
    ========================================================= */
 export async function renderSalesReturns(container) {
-  const [allReturns, allSales, allWarehouses, settingsList] = await Promise.all([DB.getAll('returns'), DB.getAll('sales'), DB.getAll('warehouses'), DB.getAll('settings')]);
+  const [allReturns, allSales, products, allWarehouses, settingsList] = await Promise.all([DB.getAll('returns'), DB.getAll('sales'), DB.getAll('products'), DB.getAll('warehouses'), DB.getAll('settings')]);
   const warehouses = BranchGuard.filterWarehouses(allWarehouses);
   const sales = BranchGuard.filterRecords(allSales);
   const settings = settingsList[0] || {};
@@ -1308,6 +1322,7 @@ export async function renderSalesReturns(container) {
   const reverseSaleReturn = async (ret) => {
     await adjustStock((ret.items || []).map(i => ({ ...i, warehouseId: ret.warehouseId, deliveredQty: i.qty })), -1);
     await FIFO.removeByRef(ret.returnNo);
+    await WMSEngine.removeLogsByRef(ret.returnNo);
     if (ret.refundMethod === 'Deduct Credit Due') {
       const s = (await DB.getAll('sales')).find(x => x.id === ret.refDocId);
       if (s) { s.dueAmount = Number(s.dueAmount || 0) + Number(ret.totalAmount || 0); s.paymentStatus = s.dueAmount > 0 ? 'Partial' : 'Paid'; await DB.save('sales', s); }
@@ -1354,7 +1369,7 @@ export async function renderSalesReturns(container) {
     document.getElementById('f-sret').onsubmit = async (e) => {
       e.preventDefault();
       try {
-        const sale = sales.find(s => s.id === document.getElementById('sr-doc').value), whId = document.getElementById('sr-wh').value, date = document.getElementById('sr-date').value || Utils.today(), method = document.getElementById('sr-meth').value, reason = document.getElementById('sr-reason').value.trim();
+        const sale = sales.find(s => s.id === document.getElementById('sr-doc').value), whId = document.getElementById('sr-wh').value, wh = warehouses.find(w => w.id === whId), date = document.getElementById('sr-date').value || Utils.today(), method = document.getElementById('sr-meth').value, reason = document.getElementById('sr-reason').value.trim();
         if (!reason) return Utils.toast('Enter return reason', 'error');
         const retItems = []; let totalAmount = 0;
         document.querySelectorAll('[data-sri]').forEach(el => { const qty = Number(el.value || 0); if (qty > 0) { const orig = sale.items[el.dataset.sri], rate = Number(el.dataset.srr); retItems.push({ productId: orig.productId, name: orig.name, warehouseId: whId, qty, deliveredQty: qty, unitRate: rate, cost: Number(orig.cost || 0) }); totalAmount += qty * rate; } });
@@ -1362,11 +1377,21 @@ export async function renderSalesReturns(container) {
         if (existing) await reverseSaleReturn(existing);
         const returnNo = existing?.returnNo || Utils.genDocNo('CN');
         await adjustStock(retItems, 1);
-        for (const ri of retItems) await FIFO.addLayer({ productId: ri.productId, warehouseId: whId, qty: ri.qty, unitCost: ri.cost, date, refNo: returnNo, source: 'SALE_RETURN' });
+        for (const ri of retItems) {
+          await FIFO.addLayer({ productId: ri.productId, warehouseId: whId, qty: ri.qty, unitCost: ri.cost, date, refNo: returnNo, source: 'SALE_RETURN' });
+          const pObj = products.find(p => p.id === ri.productId);
+          await WMSEngine.logMovement({
+            type: 'IN', date, warehouseId: whId, warehouseName: wh?.name || whId,
+            product: pObj || { id: ri.productId, name: ri.name }, qty: ri.qty,
+            refType: 'RETURN', refDocNo: `${returnNo} (${sale.invoiceNo})`, note: reason
+          });
+        }
         if (method === 'Deduct Credit Due') { sale.dueAmount = Math.max(0, Number(sale.dueAmount || 0) - totalAmount); sale.paymentStatus = sale.dueAmount <= 0 ? 'Paid' : 'Partial'; await DB.save('sales', sale); }
         else await DB.save('payments', { date, refNo: returnNo, partyName: `${sale.customerName} (Return)`, direction: 'OUT', method, amount: totalAmount });
         await DB.save('returns', { ...(existing || {}), returnNo, date, type: 'SALE_RETURN', refDocId: sale.id, refDocNo: sale.invoiceNo, partyName: sale.customerName, warehouseId: whId, refundMethod: method, reason, items: retItems, totalAmount });
-        Utils.closeModal(); Utils.toast(`Credit Note ${returnNo} saved!`); renderSalesReturns(container);
+        Utils.closeModal(); Utils.toast(`Credit Note ${returnNo} saved & synced to WMS!`);
+        await window.ERP?.refreshWmsBadges?.();
+        renderSalesReturns(container);
       } catch (err) { Utils.toast(`Save failed: ${err.message}`, 'error'); }
     };
   };
@@ -1391,7 +1416,7 @@ export async function renderSalesReturns(container) {
     curPage = res.page;
 
     tbody.querySelectorAll('[data-ed-sr]').forEach(b => b.onclick = () => openSretModal(saleReturns.find(x => x.id === b.dataset.edSr)));
-    tbody.querySelectorAll('[data-dl-sr]').forEach(b => b.onclick = async () => { const r = saleReturns.find(x => x.id === b.dataset.dlSr); if (r && confirm(`Delete ${r.returnNo}?`)) { await reverseSaleReturn(r); await DB.remove('returns', r.id); renderSalesReturns(container); } });
+    tbody.querySelectorAll('[data-dl-sr]').forEach(b => b.onclick = async () => { const r = saleReturns.find(x => x.id === b.dataset.dlSr); if (r && confirm(`Delete ${r.returnNo}?`)) { await reverseSaleReturn(r); await DB.remove('returns', r.id); await window.ERP?.refreshWmsBadges?.(); renderSalesReturns(container); } });
     tbody.querySelectorAll('[data-pr-sr]').forEach(b => b.onclick = () => {
       const r = saleReturns.find(x => x.id === b.dataset.prSr);
       Utils.printDocument({ title: 'CREDIT NOTE', docNo: r.returnNo, date: r.date, statusBadge: 'PROCESSED', partyTitle: 'Customer', partyName: r.partyName, partyMeta: `Ref: ${r.refDocNo}<br/>${Utils.nl2br(r.reason)}`, bodyHTML: `<table><thead><tr><th>Item</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Rate</th><th style="text-align:right;">Credit</th></tr></thead><tbody>${(r.items || []).map(i => `<tr><td>${i.name}</td><td style="text-align:right;">${i.qty}</td><td style="text-align:right;">${Utils.formatMoney(i.unitRate)}</td><td style="text-align:right;font-weight:700;">${Utils.formatMoney(i.qty * i.unitRate)}</td></tr>`).join('')}</tbody></table>`, totalsHTML: `<div style="font-size:15px;font-weight:800;">TOTAL CREDIT: ${Utils.formatMoney(r.totalAmount)}</div>`, settings, forceA4: true });
