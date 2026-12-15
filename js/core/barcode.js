@@ -19,6 +19,12 @@ export const BarcodeTool = {
     { id: 'CUSTOM', name: 'Custom Paper Size (mm)', w: 210, h: 297, cols: 3, lw: 50, lh: 30, gx: 2, gy: 2, mt: 5, ml: 5 }
   ],
 
+  generateCode() {
+    const stamp = Date.now().toString().slice(-7);
+    const rand = Math.floor(10 + Math.random() * 90);
+    return `885${stamp}${rand}`;
+  },
+
   defaultConfig(saved = {}) {
     return {
       paperPreset: 'ROLL_50x30',
@@ -43,6 +49,59 @@ export const BarcodeTool = {
       showBorder: false,
       ...saved
     };
+  },
+
+  renderPreview(hostEl, product, companyName = 'SmartBiz ERP', customCfg = {}) {
+    if (!hostEl || !product) return;
+    const cfg = this.defaultConfig(customCfg);
+    const code = String(product.barcode || product.sku || product.id || '').trim();
+    const isQR = cfg.barcodeFormat === 'QR';
+
+    if (!code) {
+      hostEl.innerHTML = `<div class="text-xs text-rose-500 font-semibold py-3">No SKU or Barcode available</div>`;
+      return;
+    }
+
+    if (isQR) {
+      const qrSvg = makeQrSvg(code, 76);
+      hostEl.innerHTML = `
+        <div class="inline-flex items-center gap-3 px-4 py-3 bg-white border border-slate-200 rounded-xl shadow-2xs max-w-full">
+          <div class="shrink-0">${qrSvg || '<span class="text-xs text-rose-500">QR library missing</span>'}</div>
+          <div class="text-left min-w-0 leading-snug">
+            ${cfg.showCompany ? `<div class="text-[11px] font-bold text-slate-500 truncate">${companyName}</div>` : ''}
+            <div class="text-xs font-extrabold text-slate-900 line-clamp-2">${product.name || ''}</div>
+            ${cfg.showSku || cfg.showBarcodeText ? `<div class="text-[11px] font-mono text-slate-600 mt-0.5">${code}</div>` : ''}
+            ${cfg.showPrice ? `<div class="text-xs font-extrabold text-blue-600 mt-0.5">${Utils.formatMoney(product.price || 0)}</div>` : ''}
+          </div>
+        </div>`;
+      return;
+    }
+
+    hostEl.innerHTML = `
+      <div class="inline-block px-4 py-3 bg-white border border-slate-200 rounded-xl shadow-2xs max-w-full">
+        ${cfg.showCompany ? `<div class="text-[11px] font-bold text-slate-500">${companyName}</div>` : ''}
+        <div class="text-xs font-extrabold text-slate-900 truncate max-w-[240px] mx-auto">${product.name || ''}</div>
+        <svg id="preview-bc-svg" class="mx-auto my-1.5 max-w-full"></svg>
+        <div class="text-xs flex items-center justify-center gap-2">
+          ${cfg.showSku ? `<span class="font-mono text-slate-600">${product.sku || ''}</span>` : ''}
+          ${cfg.showPrice ? `<strong class="text-blue-600">${Utils.formatMoney(product.price || 0)}</strong>` : ''}
+        </div>
+      </div>`;
+
+    if (window.JsBarcode) {
+      try {
+        window.JsBarcode('#preview-bc-svg', code, {
+          format: cfg.barcodeFormat || 'CODE128',
+          width: 1.5,
+          height: 44,
+          displayValue: cfg.showBarcodeText !== false,
+          fontSize: 11,
+          margin: 2
+        });
+      } catch (_) {
+        hostEl.innerHTML = `<div class="text-xs text-rose-600 font-semibold py-3">Code "${code}" is invalid for ${cfg.barcodeFormat}</div>`;
+      }
+    }
   },
 
   printLabels(product, count = 1, companyName = 'SmartBiz ERP', customCfg = {}) {
