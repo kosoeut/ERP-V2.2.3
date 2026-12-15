@@ -110,11 +110,181 @@ export const Utils = {
     return Math.min(g, Math.round(disc));
   },
 
+  getDefaultTaxTier(taxTiers = []) {
+    if (!Array.isArray(taxTiers) || !taxTiers.length) return null;
+    return taxTiers.find(t => t.isDefault === true) || taxTiers[0];
+  },
+
+  calcTax(baseAmount, taxTier = null) {
+    const amt = Math.max(0, Number(baseAmount) || 0);
+    const rate = Math.max(0, Number(taxTier?.rate || 0));
+    const inclusive = Boolean(taxTier?.inclusive);
+    if (!amt || !rate) {
+      return { taxAmount: 0, netBeforeTax: amt, totalWithTax: amt, rate, inclusive };
+    }
+    if (inclusive) {
+      const taxAmount = Math.round(amt - (amt / (1 + rate / 100)));
+      return { taxAmount, netBeforeTax: Math.max(0, amt - taxAmount), totalWithTax: amt, rate, inclusive: true };
+    }
+    const taxAmount = Math.round(amt * (rate / 100));
+    return { taxAmount, netBeforeTax: amt, totalWithTax: Math.round(amt + taxAmount), rate, inclusive: false };
+  },
+
   debounce(fn, delay = 220) {
     let timer = null;
     return (...args) => {
       clearTimeout(timer);
       timer = setTimeout(() => fn(...args), delay);
+    };
+  },
+
+  /**
+   * Reusable Blank Keyword-Shortlist Product Picker
+   * Starts blank (unless selectedId is passed) and filters products by SKU / Name / Barcode / Category.
+   */
+  mountProductPicker(hostEl, {
+    products = [],
+    selectedId = '',
+    placeholder = 'Type SKU, Name, Barcode...',
+    compact = true,
+    onSelect = null,
+    metaFn = null
+  } = {}) {
+    if (!hostEl) return null;
+    const selProd = selectedId ? products.find(p => p.id === selectedId) : null;
+    const initText = selProd ? `${selProd.name}${selProd.sku ? ` (${selProd.sku})` : ''}` : '';
+
+    hostEl.innerHTML = `
+      <div class="relative w-full">
+        <input
+          type="text"
+          autocomplete="off"
+          data-pp-input
+          class="input-field w-full ${compact ? 'text-xs py-1 pr-7' : 'text-xs py-1.5 pr-7'}"
+          value="${initText.replace(/"/g, '&quot;')}"
+          placeholder="${placeholder}"
+        />
+        <button type="button" data-pp-clear class="${initText ? '' : 'hidden'} absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-500 px-1" title="Clear">
+          <i class="fa-solid fa-xmark text-[11px]"></i>
+        </button>
+      </div>
+    `;
+
+    const input = hostEl.querySelector('[data-pp-input]');
+    const clearBtn = hostEl.querySelector('[data-pp-clear]');
+    let dropdown = null;
+    let currentSelectedId = selectedId || '';
+
+    const closeDropdown = () => {
+      if (dropdown) {
+        dropdown.remove();
+        dropdown = null;
+      }
+    };
+
+    const positionDropdown = () => {
+      if (!dropdown) return;
+      const r = input.getBoundingClientRect();
+      dropdown.style.left = `${Math.max(8, r.left)}px`;
+      dropdown.style.top = `${r.bottom + 3}px`;
+      dropdown.style.width = `${Math.max(260, r.width)}px`;
+    };
+
+    const renderShortlist = (queryStr) => {
+      const q = String(queryStr || '').trim().toLowerCase();
+      if (!q) {
+        closeDropdown();
+        return;
+      }
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const hits = products.filter(p => {
+        const hay = `${p.sku || ''} ${p.name || ''} ${p.barcode || ''} ${p.category || ''}`.toLowerCase();
+        return tokens.every(tok => hay.includes(tok));
+      }).slice(0, 25);
+
+      if (!dropdown) {
+        dropdown = document.createElement('div');
+        dropdown.className = 'fixed z-[95] bg-white border border-slate-200 rounded-xl shadow-2xl max-h-60 overflow-y-auto divide-y divide-slate-100 text-xs';
+        document.body.appendChild(dropdown);
+      }
+      positionDropdown();
+
+      if (!hits.length) {
+        dropdown.innerHTML = `<div class="p-3 text-center text-slate-400">No items match "${queryStr}"</div>`;
+        return;
+      }
+
+      dropdown.innerHTML = hits.map(p => {
+        const sub = typeof metaFn === 'function' ? metaFn(p) : `${p.sku || '-'} • ${this.formatMoney(p.price || 0)}`;
+        return `
+          <button type="button" data-pp-hit="${p.id}" class="w-full text-left px-3 py-2 hover:bg-blue-50 flex justify-between items-center gap-2 transition">
+            <div class="min-w-0">
+              <div class="font-bold text-slate-800 truncate">${p.type === 'bom' ? '<span class="text-purple-700">[BOM]</span> ' : ''}${p.name}</div>
+              <div class="text-[10px] text-slate-400 font-mono truncate">${sub}</div>
+            </div>
+            <i class="fa-solid fa-plus text-[10px] text-blue-500 shrink-0"></i>
+          </button>`;
+      }).join('');
+
+      dropdown.querySelectorAll('[data-pp-hit]').forEach(btn => {
+        btn.onmousedown = (ev) => {
+          ev.preventDefault();
+          const p = products.find(x => x.id === btn.dataset.ppHit);
+          if (!p) return;
+          currentSelectedId = p.id;
+          input.value = `${p.name}${p.sku ? ` (${p.sku})` : ''}`;
+          clearBtn.classList.remove('hidden');
+          closeDropdown();
+          onSelect?.(p);
+        };
+      });
+    };
+
+    input.addEventListener('input', () => {
+      clearBtn.classList.toggle('hidden', !input.value);
+      if (!input.value.trim()) {
+        currentSelectedId = '';
+        onSelect?.(null);
+      }
+      renderShortlist(input.value);
+    });
+
+    input.addEventListener('focus', () => {
+      if (input.value.trim() && !currentSelectedId) {
+        renderShortlist(input.value);
+      }
+    });
+
+    input.addEventListener('blur', () => {
+      setTimeout(closeDropdown, 150);
+    });
+
+    clearBtn.onclick = () => {
+      input.value = '';
+      currentSelectedId = '';
+      clearBtn.classList.add('hidden');
+      closeDropdown();
+      onSelect?.(null);
+      input.focus();
+    };
+
+    const onScrollOrResize = () => positionDropdown();
+    window.addEventListener('resize', onScrollOrResize, { passive: true });
+    window.addEventListener('scroll', onScrollOrResize, true);
+
+    return {
+      setProduct(prod) {
+        currentSelectedId = prod?.id || '';
+        input.value = prod ? `${prod.name}${prod.sku ? ` (${prod.sku})` : ''}` : '';
+        clearBtn.classList.toggle('hidden', !input.value);
+        closeDropdown();
+      },
+      focus: () => input.focus(),
+      destroy: () => {
+        closeDropdown();
+        window.removeEventListener('resize', onScrollOrResize);
+        window.removeEventListener('scroll', onScrollOrResize, true);
+      }
     };
   },
 
@@ -159,10 +329,13 @@ export const Utils = {
       thead.querySelectorAll('th').forEach((th, colIdx) => {
         if (th.dataset.sortable === '1' || /action/i.test(th.textContent || '')) return;
         th.dataset.sortable = '1';
+        th.style.cursor = 'pointer';
+        th.title = 'Click to sort';
         th.onclick = () => {
           const rows = [...tbody.querySelectorAll('tr')];
           if (rows.length <= 1) return;
           const asc = th.dataset.sortDir !== 'asc';
+          thead.querySelectorAll('th').forEach(h => { if (h !== th) delete h.dataset.sortDir; });
           th.dataset.sortDir = asc ? 'asc' : 'desc';
 
           rows.sort((a, b) => {
@@ -392,7 +565,7 @@ export const Utils = {
         <table>
           <thead><tr><th>#</th><th>Item Description</th><th>Pickup Location</th><th style="text-align:right;">Qty</th></tr></thead>
           <tbody>
-            ${(delivery.items || []).map((i, idx) => `<tr><td>${idx + 1}</td><td><strong>${i.name || ''}</strong></td><td>${i.warehouseName || '-'}</td><td style="text-align:right; font-weight:700;">${i.qty || 0}</td></tr>`).join('') || '<tr><td colspan="4" style="text-align:center;">Package / Parcel</td></tr>'}
+            ${(delivery.items || []).map((i, idx) => `<tr><td>${idx + 1}</td><td><strong>${i.name || ''}</strong></td><td>${i.warehouseName || '-'}${i.binCode ? `<div style="font-size:10px;color:#475569;font-family:monospace;">Bin: ${i.binCode}</div>` : ''}</td><td style="text-align:right; font-weight:700;">${i.qty || 0}</td></tr>`).join('') || '<tr><td colspan="4" style="text-align:center;">Package / Parcel</td></tr>'}
           </tbody>
         </table>
         ${delivery.signatureData ? `<div style="margin-top:16px; text-align:right;"><img src="${delivery.signatureData}" style="max-height:60px; display:inline-block;" /><div style="font-size:11px;">Signed by: ${delivery.receiverName || '-'} (${delivery.deliveredAt || ''})</div></div>` : ''}
