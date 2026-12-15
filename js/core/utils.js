@@ -138,22 +138,26 @@ export const Utils = {
     };
   },
 
-  /**
-   * Reusable Blank Keyword-Shortlist Product Picker
-   * Starts blank (unless selectedId is passed) and filters products by SKU / Name / Barcode / Category.
-   */
   mountProductPicker(hostEl, {
     products = [],
     selectedId = '',
     placeholder = 'Type SKU, Name, Barcode...',
     compact = true,
-    includeInactive = false,
+    activeOnly = true,
+    excludeIds = [],
     onSelect = null,
     metaFn = null
   } = {}) {
     if (!hostEl) return null;
-    const pool = includeInactive ? products : products.filter(p => p.active !== false);
+    const exclSet = new Set((excludeIds || []).filter(Boolean));
+    const pool = products.filter(p => {
+      if (exclSet.has(p.id)) return false;
+      if (activeOnly && (p.active === false || p.inactive === true) && p.id !== selectedId) return false;
+      return true;
+    });
+
     const selProd = selectedId ? products.find(p => p.id === selectedId) : null;
+    const initText = selProd ? `${selProd.name}${selProd.sku ? ` (${selProd.sku})` : ''}` : '';
 
     hostEl.innerHTML = `
       <div class="relative w-full">
@@ -175,6 +179,7 @@ export const Utils = {
     const clearBtn = hostEl.querySelector('[data-pp-clear]');
     let dropdown = null;
     let currentSelectedId = selectedId || '';
+    let lastHits = [];
 
     const closeDropdown = () => {
       if (dropdown) {
@@ -191,9 +196,19 @@ export const Utils = {
       dropdown.style.width = `${Math.max(260, r.width)}px`;
     };
 
+    const selectProductObj = (p) => {
+      if (!p) return;
+      currentSelectedId = p.id;
+      input.value = `${p.name}${p.sku ? ` (${p.sku})` : ''}`;
+      clearBtn.classList.remove('hidden');
+      closeDropdown();
+      onSelect?.(p);
+    };
+
     const renderShortlist = (queryStr) => {
       const q = String(queryStr || '').trim().toLowerCase();
       if (!q) {
+        lastHits = [];
         closeDropdown();
         return;
       }
@@ -202,6 +217,7 @@ export const Utils = {
         const hay = `${p.sku || ''} ${p.name || ''} ${p.barcode || ''} ${p.category || ''}`.toLowerCase();
         return tokens.every(tok => hay.includes(tok));
       }).slice(0, 25);
+      lastHits = hits;
 
       if (!dropdown) {
         dropdown = document.createElement('div');
@@ -230,13 +246,8 @@ export const Utils = {
       dropdown.querySelectorAll('[data-pp-hit]').forEach(btn => {
         btn.onmousedown = (ev) => {
           ev.preventDefault();
-          const p = products.find(x => x.id === btn.dataset.ppHit);
-          if (!p) return;
-          currentSelectedId = p.id;
-          input.value = `${p.name}${p.sku ? ` (${p.sku})` : ''}`;
-          clearBtn.classList.remove('hidden');
-          closeDropdown();
-          onSelect?.(p);
+          const p = pool.find(x => x.id === btn.dataset.ppHit);
+          selectProductObj(p);
         };
       });
     };
@@ -248,6 +259,15 @@ export const Utils = {
         onSelect?.(null);
       }
       renderShortlist(input.value);
+    });
+
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && dropdown && lastHits.length) {
+        ev.preventDefault();
+        selectProductObj(lastHits[0]);
+      } else if (ev.key === 'Escape') {
+        closeDropdown();
+      }
     });
 
     input.addEventListener('focus', () => {
