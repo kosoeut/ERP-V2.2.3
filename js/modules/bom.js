@@ -300,7 +300,7 @@ export async function renderBOM(container) {
         const matCost = info.comps.reduce((s, c) => s + (Number(allProds.find(x => x.id === c.productId)?.cost || 0) * c.qty), 0);
         if (!target) {
           const stock = {}; warehouses.forEach(w => stock[w.id] = 0);
-          target = { sku: bomSku, barcode: `885${Math.floor(1000000 + Math.random() * 9000000)}`, name: info.name, category: 'BOM', type: 'bom', unit: 'set', minStock: 5, price: Math.round((matCost + info.labor) * 1.3), stock, tierPrices: {} };
+          target = { sku: bomSku, barcode: `885${Math.floor(1000000 + Math.random() * 9000000)}`, name: info.name, category: 'BOM', type: 'bom', active: true, unit: 'set', minStock: 5, price: Math.round((matCost + info.labor) * 1.3), stock, tierPrices: {} };
         }
         target.type = 'bom'; target.bom = info.comps; target.laborCost = info.labor; target.cost = matCost + info.labor;
         await DB.save('products', target); cnt++;
@@ -364,21 +364,24 @@ export async function renderBOM(container) {
 }
 
 function openRecipeModal(targetProd, allProducts, container) {
-  let selectedId = targetProd?.id || allProducts[0]?.id;
+  const activeProducts = allProducts.filter(p => p.active !== false);
+  let selectedId = targetProd?.id || ''; // Starts BLANK when adding new BOM
   let bomList = JSON.parse(JSON.stringify(targetProd?.bom || []));
   let laborCost = Number(targetProd?.laborCost || 0);
+  let targetPicker = null;
+  let compPickers = [];
 
   Utils.openModal('Configure BOM Recipe', `
     <form id="f-bom-rec" class="space-y-3" novalidate>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div>
-          <label class="text-xs font-semibold block mb-1">Finished / Bundle Product</label>
-          <div class="flex gap-1">
-            <select id="br-target" class="input-field flex-1" ${targetProd ? 'disabled' : ''}>
-              ${allProducts.map(p => `<option value="${p.id}" ${p.id === selectedId ? 'selected' : ''}>${p.name} (${p.sku})</option>`).join('')}
-            </select>
-            ${!targetProd ? `<button type="button" id="br-scan-target" class="btn-secondary px-2.5 text-xs text-blue-700 border-blue-200 bg-blue-50/70" title="Scan Finished Product"><i class="fa-solid fa-barcode"></i></button>` : ''}
-          </div>
+          <label class="text-xs font-semibold block mb-1">Finished / Bundle Product *</label>
+          ${targetProd
+            ? `<input class="input-field bg-slate-50 font-bold" value="${targetProd.name} (${targetProd.sku})" readonly />`
+            : `<div class="flex gap-1">
+                 <div id="br-target-picker" class="flex-1"></div>
+                 <button type="button" id="br-scan-target" class="btn-secondary px-2.5 text-xs text-blue-700 border-blue-200 bg-blue-50/70 shrink-0" title="Scan Finished Product"><i class="fa-solid fa-barcode"></i></button>
+               </div>`}
         </div>
         <div class="${canCost() ? '' : 'hidden'}">
           <label class="text-xs font-semibold block mb-1">Labor / Overhead Cost per Unit</label>
@@ -388,7 +391,7 @@ function openRecipeModal(targetProd, allProducts, container) {
 
       <div class="p-3 bg-purple-50 rounded-xl border border-purple-200 space-y-2.5">
         <div class="flex flex-wrap justify-between items-center gap-2">
-          <span class="text-xs font-bold text-purple-900">Components / Ingredients</span>
+          <span class="text-xs font-bold text-purple-900">Components / Ingredients (Type keyword to shortlist)</span>
           <div class="flex gap-1.5">
             <button type="button" id="br-scan" class="btn-secondary text-xs py-1 text-blue-700 border-blue-200 bg-white"><i class="fa-solid fa-barcode"></i> Scan Component</button>
             <button type="button" id="br-add" class="btn-primary text-xs py-1 bg-purple-600"><i class="fa-solid fa-plus"></i> Add Component</button>
@@ -414,25 +417,25 @@ function openRecipeModal(targetProd, allProducts, container) {
 
   const updateCostOnly = () => {
     if (!canCost()) return;
-    const matCost = bomList.reduce((s, b) => s + (Number(allProducts.find(x => x.id === b.productId)?.cost || 0) * Number(b.qty || 0)), 0);
+    const matCost = bomList.reduce((s, b) => {
+      if (!b.productId) return s;
+      return s + (Number(allProducts.find(x => x.id === b.productId)?.cost || 0) * Number(b.qty || 0));
+    }, 0);
     const lCost = Number(document.getElementById('br-labor').value || 0);
     const el = document.getElementById('br-cost');
     if (el) el.textContent = `Auto-Calculated Unit Cost: ${Utils.formatMoney(matCost + lCost)}`;
   };
 
   const renderRows = () => {
-    const tid = document.getElementById('br-target').value;
-    const rawOpts = allProducts.filter(x => x.id !== tid);
+    compPickers.forEach(pk => pk?.destroy?.());
+    compPickers = [];
+    const compPool = activeProducts.filter(x => x.id !== selectedId);
     const tbody = document.getElementById('br-rows');
     tbody.innerHTML = !bomList.length
       ? `<tr><td colspan="3" class="p-4 text-center text-slate-400">Click "+ Add Component" or "Scan Component" to add materials.</td></tr>`
       : bomList.map((b, idx) => `
           <tr>
-            <td class="p-2">
-              <select data-bp="${idx}" class="input-field line-prod-select text-xs">
-                ${rawOpts.map(x => `<option value="${x.id}" ${x.id === b.productId ? 'selected' : ''}>${x.name} (${x.sku})</option>`).join('')}
-              </select>
-            </td>
+            <td class="p-2"><div id="br-pp-${idx}"></div></td>
             <td class="p-2">
               <input type="number" step="any" min="0.01" data-bq="${idx}" class="input-field line-qty-input text-xs mx-auto" value="${b.qty}">
             </td>
@@ -441,46 +444,70 @@ function openRecipeModal(targetProd, allProducts, container) {
             </td>
           </tr>`).join('');
 
-    tbody.querySelectorAll('[data-bp]').forEach(el => el.onchange = () => { bomList[el.dataset.bp].productId = el.value; updateCostOnly(); });
+    bomList.forEach((b, idx) => {
+      const pk = Utils.mountProductPicker(document.getElementById(`br-pp-${idx}`), {
+        products: compPool,
+        selectedId: b.productId || '',
+        placeholder: 'Type SKU, Name, Barcode...',
+        metaFn: (p) => `${p.sku || '-'}${canCost() ? ` • Cost: ${Utils.formatMoney(p.cost || 0)}` : ''}`,
+        onSelect: (p) => {
+          bomList[idx].productId = p?.id || '';
+          updateCostOnly();
+        }
+      });
+      compPickers.push(pk);
+    });
+
     tbody.querySelectorAll('[data-bq]').forEach(el => el.oninput = () => { bomList[el.dataset.bq].qty = Number(el.value) || 0; updateCostOnly(); });
     tbody.querySelectorAll('[data-brm]').forEach(el => el.onclick = () => { bomList.splice(el.dataset.brm, 1); renderRows(); });
     updateCostOnly();
   };
 
-  renderRows();
-  document.getElementById('br-labor').oninput = updateCostOnly;
-  document.getElementById('br-target').onchange = () => {
-    const tid = document.getElementById('br-target').value;
-    bomList = bomList.filter(b => b.productId !== tid);
-    renderRows();
-  };
-  const scanTargetBtn = document.getElementById('br-scan-target');
-  if (scanTargetBtn) {
-    scanTargetBtn.onclick = () => launchScanInto((code) => {
-      const hit = findProductByCode(allProducts, code);
+  if (!targetProd) {
+    targetPicker = Utils.mountProductPicker(document.getElementById('br-target-picker'), {
+      products: activeProducts,
+      selectedId: '',
+      compact: false,
+      placeholder: 'Type SKU, Name, Barcode for Finished Product...',
+      onSelect: (p) => {
+        selectedId = p?.id || '';
+        bomList = bomList.filter(b => b.productId !== selectedId);
+        renderRows();
+      }
+    });
+
+    document.getElementById('br-scan-target')?.addEventListener('click', () => launchScanInto((code) => {
+      const hit = findProductByCode(activeProducts, code);
       if (!hit) return Utils.toast(`Product not found for code: ${code}`, 'error');
-      document.getElementById('br-target').value = hit.id;
+      selectedId = hit.id;
+      targetPicker?.setProduct(hit);
       bomList = bomList.filter(b => b.productId !== hit.id);
       renderRows();
       Utils.toast(`Selected Finished Product: ${hit.name}`);
-    });
+    }));
   }
+
+  renderRows();
+  document.getElementById('br-labor').oninput = updateCostOnly;
+
   document.getElementById('br-add').onclick = () => {
-    const tid = document.getElementById('br-target').value;
-    const first = allProducts.find(x => x.id !== tid);
-    if (first) { bomList.push({ productId: first.id, qty: 1 }); renderRows(); }
+    bomList.push({ productId: '', qty: 1 }); // Starts BLANK
+    renderRows();
+    compPickers[compPickers.length - 1]?.focus?.();
   };
+
   document.getElementById('br-scan').onclick = () => launchScanInto((code) => {
-    const hit = findProductByCode(allProducts, code);
+    const hit = findProductByCode(activeProducts, code);
     if (!hit) return Utils.toast(`Component not found for code: ${code}`, 'error');
-    const tid = document.getElementById('br-target').value;
-    if (hit.id === tid) return Utils.toast('Cannot add the finished BOM product as its own component', 'error');
+    if (hit.id === selectedId) return Utils.toast('Cannot add the finished BOM product as its own component', 'error');
     const ex = bomList.find(b => b.productId === hit.id);
     if (ex) {
       ex.qty = Number(ex.qty || 0) + 1;
       Utils.toast(`+1 Qty: ${hit.name} (Total: ${ex.qty})`);
     } else {
-      bomList.push({ productId: hit.id, qty: 1 });
+      const blankIdx = bomList.findIndex(b => !b.productId);
+      if (blankIdx >= 0) bomList[blankIdx] = { productId: hit.id, qty: 1 };
+      else bomList.push({ productId: hit.id, qty: 1 });
       Utils.toast(`Added Component: ${hit.name}`);
     }
     renderRows();
@@ -489,9 +516,8 @@ function openRecipeModal(targetProd, allProducts, container) {
   document.getElementById('f-bom-rec').onsubmit = async (e) => {
     e.preventDefault();
     try {
-      const tid = document.getElementById('br-target').value;
-      const prod = allProducts.find(x => x.id === tid);
-      if (!prod) return Utils.toast('Select a product', 'error');
+      const prod = allProducts.find(x => x.id === selectedId);
+      if (!prod) return Utils.toast('Please search and select a Finished / Bundle Product', 'error');
       const cleanBom = bomList.filter(b => b.productId && Number(b.qty) > 0).map(b => ({ productId: b.productId, qty: Number(b.qty) }));
       if (!cleanBom.length) return Utils.toast('Add at least one component with qty > 0', 'error');
       const lCost = Number(document.getElementById('br-labor').value || 0);
@@ -499,6 +525,8 @@ function openRecipeModal(targetProd, allProducts, container) {
       prod.type = 'bom'; prod.bom = cleanBom; prod.laborCost = lCost; prod.cost = matCost + lCost;
       await DB.save('products', prod);
       await Audit.log('BOM_SAVED', 'bom', `Saved BOM for ${prod.sku} (${cleanBom.length} components)`);
+      targetPicker?.destroy?.();
+      compPickers.forEach(pk => pk?.destroy?.());
       Utils.closeModal(); Utils.toast('BOM Recipe saved!'); renderBOM(container);
     } catch (err) {
       Utils.toast(`Save failed: ${err.message}`, 'error');
