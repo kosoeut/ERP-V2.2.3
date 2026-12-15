@@ -13,6 +13,16 @@ import { i18n } from '../core/i18n.js';
 const canMod = () => window.ERP?.canEditDelete ? window.ERP.canEditDelete() : true;
 const canCost = () => window.ERP?.canViewCost ? window.ERP.canViewCost() : false;
 
+export function normalizeImageUrl(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  if (!u) return '';
+  const m1 = u.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (m1?.[1]) return `https://drive.google.com/thumbnail?id=${m1[1]}&sz=w1000`;
+  const m2 = u.match(/drive\.google\.com\/(?:open|uc)\?.*[?&]id=([a-zA-Z0-9_-]+)/);
+  if (m2?.[1]) return `https://drive.google.com/thumbnail?id=${m2[1]}&sz=w1000`;
+  return u;
+}
+
 function runScan(onCode) {
   try {
     if (Scanner?.open) return Scanner.open(onCode);
@@ -86,7 +96,7 @@ export async function renderInventory(container, initialTab = 'products') {
   const panel = document.getElementById('inv-panel');
 
   /* =========================================================
-     TAB 1: PRODUCTS SETUP (ALIGNED WITH EXCEL + DESCRIPTION + LIVE URL PHOTO)
+     TAB 1: PRODUCTS SETUP
      ========================================================= */
   if (initialTab === 'products') {
     const defWhId = BranchGuard.getDefaultWarehouseId(allWarehouses) || warehouses[0]?.id || '';
@@ -161,11 +171,10 @@ export async function renderInventory(container, initialTab = 'products') {
         cost: 0, price: 0, reorderLevel: 5, imageUrl: '', description: '',
         stock: {}, tierPrices: {}
       };
-      const initImg = String(p.imageUrl || p.photoUrl || p.photo || p.image || '').trim();
+      const initImg = normalizeImageUrl(p.imageUrl || p.photoUrl || p.photo || p.image || '');
 
       Utils.openModal(existing ? `Edit Product: ${p.name}` : 'Add New Product', `
         <form id="f-prod" class="space-y-3 text-xs" novalidate>
-          <!-- Photo Upload + Live URL Input -->
           <div class="flex flex-wrap items-center gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
             <div id="p-img-prev" class="w-20 h-20 rounded-xl bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0 p-1">
               ${initImg ? `<img src="${initImg}" class="w-full h-full object-contain rounded-lg" />` : `<i class="fa-solid fa-image text-slate-300 text-2xl"></i>`}
@@ -177,13 +186,12 @@ export async function renderInventory(container, initialTab = 'products') {
                   <input type="file" id="p-img-file" accept="image/*" class="hidden" />
                 </label>
                 <button type="button" id="p-img-clr" class="btn-secondary text-[11px] py-1 px-2 text-rose-600 bg-white">Remove</button>
-                <span class="text-[10px] text-slate-400">Upload or paste direct image URL below</span>
+                <span class="text-[10px] text-slate-400">Upload or paste Image / Google Drive Link</span>
               </div>
-              <input id="p-img-url" type="url" class="input-field text-xs py-1.5 bg-white" value="${initImg.replace(/"/g, '&quot;')}" placeholder="ImageUrl (https://example.com/photo.jpg)" />
+              <input id="p-img-url" type="text" class="input-field text-xs py-1.5 bg-white" value="${initImg.replace(/"/g, '&quot;')}" placeholder="Paste Image URL or Google Drive Share Link..." />
             </div>
           </div>
 
-          <!-- Core Product Fields (Matches Excel Template Headers 1:1) -->
           <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             <div><label class="font-semibold text-slate-600 block mb-0.5">SKU *</label><input id="p-sku" class="input-field font-mono uppercase" value="${p.sku || ''}" placeholder="e.g. SKU-1001" required /></div>
             <div class="md:col-span-2"><label class="font-semibold text-slate-600 block mb-0.5">Product Name *</label><input id="p-name" class="input-field" value="${(p.name || '').replace(/"/g, '&quot;')}" placeholder="Full product name..." required /></div>
@@ -196,20 +204,17 @@ export async function renderInventory(container, initialTab = 'products') {
             <div><label class="font-semibold text-slate-600 block mb-0.5">Unit</label><input id="p-unit" class="input-field" value="${p.unit || 'pcs'}" placeholder="pcs, box, kg, bag..." /></div>
           </div>
 
-          <!-- Pricing & Reorder -->
           <div class="grid grid-cols-3 gap-2.5">
             <div><label class="font-semibold text-slate-600 block mb-0.5">Cost Price</label><input id="p-cost" type="number" min="0" step="any" class="input-field" value="${p.cost || 0}" ${!canCost() ? 'disabled' : ''} /></div>
             <div><label class="font-semibold text-blue-700 block mb-0.5">Selling Price *</label><input id="p-price" type="number" min="0" step="any" class="input-field font-bold" value="${p.price || 0}" required /></div>
             <div><label class="font-semibold text-slate-600 block mb-0.5">Reorder Level</label><input id="p-reord" type="number" min="0" step="any" class="input-field" value="${p.reorderLevel ?? 5}" /></div>
           </div>
 
-          <!-- Description (Now included & synced with Excel + Stock Checker) -->
           <div>
             <label class="font-semibold text-slate-600 block mb-0.5">Description / Specs</label>
             <textarea id="p-desc" rows="2" class="input-field" placeholder="Product details, specs, compatibility...">${p.description || p.note || ''}</textarea>
           </div>
 
-          <!-- Optional Tier Prices -->
           ${custTiers.length ? `
             <div class="p-2.5 bg-indigo-50/60 rounded-xl border border-indigo-200 space-y-1.5">
               <div class="font-bold text-indigo-900 text-[11px]"><i class="fa-solid fa-medal mr-1"></i>Custom Tier Prices (Optional — 0 uses Tier % Discount)</div>
@@ -222,7 +227,6 @@ export async function renderInventory(container, initialTab = 'products') {
               </div>
             </div>` : ''}
 
-          <!-- Opening / On-Hand Stock per Warehouse -->
           <div class="p-2.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
             <div class="font-bold text-slate-700 text-[11px]"><i class="fa-solid fa-warehouse text-blue-600 mr-1"></i>${existing ? 'Current Stock by Warehouse' : 'Opening Stock by Warehouse'}</div>
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -243,8 +247,11 @@ export async function renderInventory(container, initialTab = 'products') {
       const prevBox = document.getElementById('p-img-prev');
       const urlInp = document.getElementById('p-img-url');
 
-      const updatePhotoPreview = (src) => {
-        const clean = String(src || '').trim();
+      const updatePhotoPreview = (rawSrc) => {
+        const clean = normalizeImageUrl(rawSrc);
+        if (clean && clean !== String(rawSrc || '').trim()) {
+          urlInp.value = clean;
+        }
         if (!clean) {
           prevBox.innerHTML = `<i class="fa-solid fa-image text-slate-300 text-2xl"></i>`;
           return;
@@ -253,16 +260,14 @@ export async function renderInventory(container, initialTab = 'products') {
         const imgEl = document.getElementById('p-img-live');
         if (imgEl) {
           imgEl.onerror = () => {
-            prevBox.innerHTML = `<div class="text-[10px] text-rose-500 text-center font-semibold px-1 leading-tight"><i class="fa-solid fa-triangle-exclamation block text-sm mb-0.5"></i>Invalid URL</div>`;
+            prevBox.innerHTML = `<div class="text-[9px] text-rose-600 text-center font-semibold px-1 leading-tight"><i class="fa-solid fa-lock block text-xs mb-0.5"></i>Check Public Share</div>`;
           };
         }
       };
 
-      // Live preview when pasting or typing URL
       urlInp.addEventListener('input', Utils.debounce(() => updatePhotoPreview(urlInp.value), 250));
       urlInp.addEventListener('change', () => updatePhotoPreview(urlInp.value));
 
-      // Upload & compress local photo
       document.getElementById('p-img-file').onchange = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -312,7 +317,7 @@ export async function renderInventory(container, initialTab = 'products') {
           cost,
           price: Math.max(0, Number(document.getElementById('p-price').value || 0)),
           reorderLevel: Math.max(0, Number(document.getElementById('p-reord').value || 0)),
-          imageUrl: urlInp.value.trim(),
+          imageUrl: normalizeImageUrl(urlInp.value),
           description: document.getElementById('p-desc').value.trim(),
           tierPrices,
           stock
@@ -357,7 +362,7 @@ export async function renderInventory(container, initialTab = 'products') {
             ? (m?.byWarehouse?.[whFlt]?.available ?? oh)
             : warehouses.reduce((s, w) => s + (m?.byWarehouse?.[w.id]?.available ?? Number(p.stock?.[w.id] || 0)), 0);
           const isLow = Number(p.reorderLevel || 0) > 0 && oh <= Number(p.reorderLevel || 0);
-          const img = String(p.imageUrl || p.photoUrl || p.photo || p.image || '').trim();
+          const img = normalizeImageUrl(p.imageUrl || p.photoUrl || p.photo || p.image || '');
 
           return `
             <tr class="hover:bg-slate-50">
@@ -435,7 +440,7 @@ export async function renderInventory(container, initialTab = 'products') {
             cost,
             price: Number(r.Price || existing?.price || 0) || 0,
             reorderLevel: Number(r.ReorderLevel ?? existing?.reorderLevel ?? 5) || 0,
-            imageUrl: String(r.ImageUrl || existing?.imageUrl || '').trim(),
+            imageUrl: normalizeImageUrl(r.ImageUrl || existing?.imageUrl || ''),
             description: String(r.Description || r.Note || existing?.description || '').trim(),
             stock: stockMap
           });
@@ -486,7 +491,7 @@ export async function renderInventory(container, initialTab = 'products') {
   }
 
   /* =========================================================
-     TAB 2: STOCK TRANSFERS (BLANK KEYWORD PICKER + BOTTOM SCAN/ADD)
+     TAB 2: STOCK TRANSFERS
      ========================================================= */
   else if (initialTab === 'transfers') {
     panel.innerHTML = `
@@ -678,7 +683,7 @@ export async function renderInventory(container, initialTab = 'products') {
   }
 
   /* =========================================================
-     TAB 3: STOCK ADJUSTMENTS (BLANK KEYWORD PICKER + BOTTOM SCAN/ADD)
+     TAB 3: STOCK ADJUSTMENTS
      ========================================================= */
   else if (initialTab === 'adjustments') {
     panel.innerHTML = `
@@ -849,6 +854,7 @@ export async function renderInventory(container, initialTab = 'products') {
   }
 }
 
+export const renderStockList = (c) => renderInventory(c, 'products');
 export const renderProducts = (c) => renderInventory(c, 'products');
 export const renderTransfers = (c) => renderInventory(c, 'transfers');
 export const renderStockTransfers = (c) => renderInventory(c, 'transfers');
