@@ -20,6 +20,16 @@ function runScan(onCode) {
   }
 }
 
+function findProdByCode(products, code) {
+  const q = String(code || '').trim().toLowerCase();
+  if (!q) return null;
+  return products.find(p =>
+    String(p.barcode || '').trim().toLowerCase() === q ||
+    String(p.sku || '').trim().toLowerCase() === q ||
+    String(p.name || '').trim().toLowerCase() === q
+  ) || null;
+}
+
 export async function renderWMS(container) {
   const [allWarehouses, settingsList] = await Promise.all([
     DB.getAll('warehouses'),
@@ -692,50 +702,280 @@ export async function renderWMS(container) {
     };
   };
 
+  /* =========================================================
+     MULTI-ITEM DIRECT RECEIVE (IN) & DIRECT DISPATCH (OUT)
+     Starts with blank keyword shortlist product picker + Scan + Add Item
+     ========================================================= */
   const openDirectModal = (type, wh, products, whBins) => {
     const isIn = type === 'IN';
-    const binOpts = `<option value="">-- General / No Bin --</option>` + whBins.map(b => `<option value="${b.id}">${b.code}</option>`).join('');
-    Utils.openModal(isIn ? `Direct Receive (IN) — ${wh.name}` : `Direct Dispatch (OUT) — ${wh.name}`, `
-      <form id="f-wms-dir" class="space-y-3 text-xs">
-        <div class="grid grid-cols-2 gap-2.5">
-          <div><label class="font-semibold block mb-0.5">Date</label><input id="wdi-date" type="date" class="input-field" value="${selectedDate || Utils.today()}" required /></div>
-          <div><label class="font-semibold block mb-0.5">Reference Doc (Optional)</label><input id="wdi-ref" class="input-field font-mono" placeholder="e.g. DOC-001" /></div>
+    const activeProds = products.filter(p => p.active !== false && !p.inactive);
+    const pickerProducts = activeProds.length ? activeProds : products;
+    const defaultBinOpts = `<option value="">-- General / No Bin --</option>` + whBins.map(b => `<option value="${b.id}">${b.code}</option>`).join('');
+    const lines = [{ productId: '', qty: 1, binId: '' }];
+    let wdiPickers = [];
+
+    const cleanupPickers = () => {
+      wdiPickers.forEach(pk => pk?.destroy?.());
+      wdiPickers = [];
+    };
+
+    Utils.openModal(
+      isIn ? `Multi-Item Direct Receive (IN) — ${wh.name}` : `Multi-Item Direct Dispatch (OUT) — ${wh.name}`,
+      `
+      <form id="f-wms-dir" class="space-y-3 text-xs" novalidate>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label class="font-semibold block mb-0.5">Date</label>
+            <input id="wdi-date" type="date" class="input-field" value="${selectedDate || Utils.today()}" required />
+          </div>
+          <div>
+            <label class="font-semibold block mb-0.5">Reference Doc (Optional)</label>
+            <input id="wdi-ref" class="input-field font-mono" placeholder="Auto-generated if blank" />
+          </div>
+          <div>
+            <label class="font-semibold block mb-0.5">Remark / Reason</label>
+            <input id="wdi-note" class="input-field" placeholder="Notes..." />
+          </div>
         </div>
-        <div>
-          <label class="font-semibold block mb-0.5">Product *</label>
-          <select id="wdi-prod" class="input-field" required>
-            ${products.map(p => `<option value="${p.id}">${p.name} (${p.sku}) • OH: ${Number(p.stock?.[wh.id] || 0)}</option>`).join('')}
-          </select>
+
+        <div id="wdi-alert" class="hidden p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-700 text-xs font-semibold"></div>
+
+        <div class="border border-slate-200 rounded-xl overflow-hidden bg-white">
+          <div class="overflow-x-auto max-h-64">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-50 border-b text-slate-600 text-[11px]">
+                <tr>
+                  <th class="p-2 min-w-[230px]">Product (Type keyword to shortlist)</th>
+                  <th class="p-2 text-center w-20">OH (${wh.code || wh.name})</th>
+                  <th class="p-2 text-center w-24">Qty *</th>
+                  <th class="p-2 min-w-[165px]">${isIn ? 'Put-away Bin' : 'Pick From Bin'}</th>
+                  <th class="p-2 w-9"></th>
+                </tr>
+              </thead>
+              <tbody id="wdi-lines-body" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+          <div class="px-2.5 py-1.5 bg-slate-50 border-t flex flex-wrap justify-between items-center gap-2">
+            <div class="flex gap-2">
+              <button type="button" id="wdi-add-ln" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
+              <button type="button" id="wdi-scan-ln" class="btn-secondary text-xs py-1 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode"></i> Scan Product</button>
+            </div>
+            <span class="text-[10px] text-slate-400">Type SKU or Product Name in Product box to filter shortlist</span>
+          </div>
         </div>
-        <div class="grid grid-cols-2 gap-2.5">
-          <div><label class="font-semibold block mb-0.5">Quantity *</label><input id="wdi-qty" type="number" min="1" step="any" value="1" class="input-field" required /></div>
-          <div><label class="font-semibold block mb-0.5">${isIn ? 'Put-away Bin' : 'Pick From Bin'}</label><select id="wdi-bin" class="input-field">${binOpts}</select></div>
+
+        <div class="flex justify-between items-center pt-2 border-t">
+          <div id="wdi-sum" class="text-xs font-bold ${isIn ? 'text-emerald-700' : 'text-amber-700'}"></div>
+          <div class="flex gap-2">
+            <button type="button" id="wdi-cancel-btn" class="btn-secondary">${i18n.t('cancel')}</button>
+            <button type="submit" id="wdi-submit-btn" class="btn-primary ${isIn ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-amber-600 hover:bg-amber-700'}">
+              <i class="fa-solid fa-check"></i> Confirm ${type}
+            </button>
+          </div>
         </div>
-        <div><label class="font-semibold block mb-0.5">Remark / Reason</label><input id="wdi-note" class="input-field" placeholder="Notes..." /></div>
-        <div class="flex justify-end gap-2 pt-2 border-t">
-          <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
-          <button type="submit" class="btn-primary">Confirm ${type}</button>
-        </div>
-      </form>`, 'md');
+      </form>`,
+      'lg'
+    );
+
+    const buildBinSelectHtml = (prod, selectedBinId) => {
+      if (isIn || !prod) return defaultBinOpts;
+      const bd = WMSEngine.getProductBinBreakdown(prod, wh.id, whBins);
+      const binChoices = bd.entries.map(e =>
+        `<option value="${e.binId}" ${e.binId === selectedBinId ? 'selected' : ''}>${e.binCode} (Have: ${e.qty})</option>`
+      );
+      const otherBins = whBins
+        .filter(b => !bd.entries.some(e => e.binId === b.id))
+        .map(b => `<option value="${b.id}" ${b.id === selectedBinId ? 'selected' : ''}>${b.code} (0)</option>`);
+      return [
+        ...binChoices,
+        `<option value="" ${!selectedBinId ? 'selected' : ''}>-- General / Unassigned (${bd.unassignedQty}) --</option>`,
+        ...otherBins
+      ].join('');
+    };
+
+    const updateSummaryAndValidation = () => {
+      const usage = {};
+      const errs = [];
+      let activeLines = 0;
+      let totalQty = 0;
+
+      lines.forEach((l, idx) => {
+        const ohCell = document.getElementById(`wdi-oh-${idx}`);
+        if (!l.productId) {
+          if (ohCell) {
+            ohCell.textContent = '-';
+            ohCell.className = 'p-2 text-center font-bold text-slate-400';
+          }
+          return;
+        }
+        const prod = products.find(p => p.id === l.productId);
+        const oh = Number(prod?.stock?.[wh.id] || 0);
+        const qVal = Math.max(0, Number(l.qty) || 0);
+        activeLines++;
+        totalQty += qVal;
+        usage[l.productId] = (usage[l.productId] || 0) + qVal;
+
+        const isShort = !isIn && usage[l.productId] > oh;
+        if (ohCell) {
+          ohCell.textContent = oh;
+          ohCell.className = `p-2 text-center font-bold ${isShort ? 'text-rose-600' : 'text-slate-700'}`;
+        }
+        if (isShort) {
+          errs.push(`"${prod?.name}" exceeds On-Hand in ${wh.name} (Need ${usage[l.productId]}, Have ${oh})`);
+        }
+      });
+
+      const alertEl = document.getElementById('wdi-alert');
+      if (alertEl) {
+        if (errs.length) {
+          alertEl.classList.remove('hidden');
+          alertEl.innerHTML = errs.map(e => `• ${e}`).join('<br/>');
+        } else {
+          alertEl.classList.add('hidden');
+        }
+      }
+
+      const sumEl = document.getElementById('wdi-sum');
+      if (sumEl) {
+        sumEl.textContent = `${activeLines} item(s) • Total ${isIn ? 'Receive' : 'Dispatch'} Qty: ${totalQty}`;
+      }
+      return errs;
+    };
+
+    const renderLines = () => {
+      cleanupPickers();
+      const tbody = document.getElementById('wdi-lines-body');
+      tbody.innerHTML = !lines.length
+        ? `<tr><td colspan="5" class="p-4 text-center text-slate-400">Click "+ Add Item" or "Scan Product" below.</td></tr>`
+        : lines.map((l, idx) => {
+            const prod = l.productId ? products.find(p => p.id === l.productId) : null;
+            return `
+              <tr>
+                <td class="p-1.5"><div id="wdi-pp-${idx}"></div></td>
+                <td id="wdi-oh-${idx}" class="p-2 text-center font-bold text-slate-400">-</td>
+                <td class="p-1.5"><input type="number" min="1" step="any" data-wdiq="${idx}" class="input-field line-qty-input text-xs py-1 mx-auto text-center" value="${l.qty}" /></td>
+                <td class="p-1.5"><select data-wdib="${idx}" class="input-field text-xs py-1">${buildBinSelectHtml(prod, l.binId)}</select></td>
+                <td class="p-1.5 text-center"><button type="button" data-wdirm="${idx}" class="text-rose-500 hover:text-rose-700 p-1"><i class="fa-solid fa-trash"></i></button></td>
+              </tr>`;
+          }).join('');
+
+      lines.forEach((l, idx) => {
+        const pk = Utils.mountProductPicker(document.getElementById(`wdi-pp-${idx}`), {
+          products: pickerProducts,
+          selectedId: l.productId || '',
+          placeholder: 'Type SKU, Name, Barcode...',
+          metaFn: (p) => `${p.sku || '-'} • OH (${wh.code || wh.name}): ${Number(p.stock?.[wh.id] || 0)}`,
+          onSelect: (p) => {
+            lines[idx].productId = p?.id || '';
+            if (!isIn && p) {
+              const bd = WMSEngine.getProductBinBreakdown(p, wh.id, whBins);
+              lines[idx].binId = bd.entries[0]?.binId || '';
+            } else if (!p) {
+              lines[idx].binId = '';
+            }
+            renderLines();
+          }
+        });
+        wdiPickers.push(pk);
+      });
+
+      tbody.querySelectorAll('[data-wdiq]').forEach(el => {
+        el.oninput = () => {
+          lines[Number(el.dataset.wdiq)].qty = Math.max(0, Number(el.value) || 0);
+          updateSummaryAndValidation();
+        };
+      });
+      tbody.querySelectorAll('[data-wdib]').forEach(el => {
+        el.onchange = () => {
+          lines[Number(el.dataset.wdib)].binId = el.value;
+        };
+      });
+      tbody.querySelectorAll('[data-wdirm]').forEach(el => {
+        el.onclick = () => {
+          lines.splice(Number(el.dataset.wdirm), 1);
+          renderLines();
+        };
+      });
+
+      updateSummaryAndValidation();
+    };
+
+    renderLines();
+
+    document.getElementById('wdi-add-ln').onclick = () => {
+      lines.push({ productId: '', qty: 1, binId: '' });
+      renderLines();
+      wdiPickers[wdiPickers.length - 1]?.focus?.();
+    };
+
+    document.getElementById('wdi-scan-ln').onclick = () => runScan((code) => {
+      const hit = findProdByCode(pickerProducts, code);
+      if (!hit) return Utils.toast(`Product not found for code: ${code}`, 'error');
+      const existingLine = lines.find(l => l.productId === hit.id);
+      if (existingLine) {
+        existingLine.qty = Number(existingLine.qty || 0) + 1;
+        Utils.toast(`+1 Qty: ${hit.name} (Total: ${existingLine.qty})`);
+      } else {
+        const bd = !isIn ? WMSEngine.getProductBinBreakdown(hit, wh.id, whBins) : null;
+        const defaultBin = bd?.entries?.[0]?.binId || '';
+        const blankIdx = lines.findIndex(l => !l.productId);
+        const newLine = { productId: hit.id, qty: 1, binId: defaultBin };
+        if (blankIdx >= 0) lines[blankIdx] = newLine;
+        else lines.push(newLine);
+        Utils.toast(`Added: ${hit.name}`);
+      }
+      renderLines();
+    });
+
+    document.getElementById('wdi-cancel-btn').onclick = () => {
+      cleanupPickers();
+      window.ERP.closeModal();
+    };
 
     document.getElementById('f-wms-dir').onsubmit = async (e) => {
       e.preventDefault();
+      const btn = document.getElementById('wdi-submit-btn');
       try {
-        const log = await WMSEngine.directInOut({
-          type,
-          warehouseId: wh.id,
-          date: document.getElementById('wdi-date').value || Utils.today(),
-          productId: document.getElementById('wdi-prod').value,
-          qty: Number(document.getElementById('wdi-qty').value || 0),
-          binId: document.getElementById('wdi-bin').value,
-          refDocNo: document.getElementById('wdi-ref').value,
-          note: document.getElementById('wdi-note').value
-        });
+        const validLines = lines.filter(l => l.productId && Number(l.qty) > 0);
+        if (!validLines.length) return Utils.toast('Select at least one product with qty greater than 0', 'error');
+        const errs = updateSummaryAndValidation();
+        if (errs.length) return Utils.toast(errs[0], 'error');
+
+        const dateVal = document.getElementById('wdi-date').value || Utils.today();
+        const refVal = document.getElementById('wdi-ref').value.trim() || Utils.genDocNo(isIn ? 'DIR-IN' : 'DIR-OUT');
+        const noteVal = document.getElementById('wdi-note').value.trim();
+
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Processing...`;
+
+        let lastLog = null;
+        for (const l of validLines) {
+          lastLog = await WMSEngine.directInOut({
+            type,
+            warehouseId: wh.id,
+            date: dateVal,
+            productId: l.productId,
+            qty: Number(l.qty || 0),
+            binId: l.binId || '',
+            refDocNo: refVal,
+            note: noteVal
+          });
+        }
+
+        cleanupPickers();
         Utils.closeModal();
-        Utils.toast(`Recorded ${log.logNo} (${type})!`);
+        Utils.toast(
+          validLines.length === 1
+            ? `Recorded ${lastLog?.logNo || refVal} (${type})!`
+            : `Recorded ${validLines.length} items under ${refVal} (${type})!`
+        );
         await window.ERP?.refreshWmsBadges?.();
         refresh();
-      } catch (err) { Utils.toast(err.message, 'error'); }
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = `<i class="fa-solid fa-check"></i> Confirm ${type}`;
+        Utils.toast(err.message, 'error');
+      }
     };
   };
 
@@ -743,15 +983,14 @@ export async function renderWMS(container) {
     if (!whBins.length) return Utils.toast('Create at least one Shelf/Bin first in the Sub-Locations tab.', 'error');
     const stockedProds = products.filter(p => Number(p.stock?.[wh.id] || 0) > 0);
     if (!stockedProds.length) return Utils.toast(`No stocked products in ${wh.name}`, 'error');
-    const selProdId = preProdId || stockedProds[0].id;
+    let selectedMoveProdId = preProdId || '';
+    let movePicker = null;
 
     Utils.openModal(`Bin-to-Bin Relocation — ${wh.name}`, `
       <form id="f-wms-mv" class="space-y-3 text-xs">
         <div>
-          <label class="font-semibold block mb-0.5">Product</label>
-          <select id="wmv-prod" class="input-field">
-            ${stockedProds.map(p => `<option value="${p.id}" ${p.id === selProdId ? 'selected' : ''}>${p.name} (${p.sku}) • OH: ${Number(p.stock?.[wh.id] || 0)}</option>`).join('')}
-          </select>
+          <label class="font-semibold block mb-0.5">Product (Type keyword to shortlist) *</label>
+          <div id="wmv-prod-picker"></div>
         </div>
         <div class="grid grid-cols-2 gap-2.5">
           <div><label class="font-semibold block mb-0.5">From Source</label><select id="wmv-from" class="input-field"></select></div>
@@ -763,34 +1002,55 @@ export async function renderWMS(container) {
         </div>
         <div><label class="font-semibold block mb-0.5">Remark</label><input id="wmv-note" class="input-field" placeholder="Relocation note..." /></div>
         <div class="flex justify-end gap-2 pt-2 border-t">
-          <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
+          <button type="button" id="wmv-cancel-btn" class="btn-secondary">${i18n.t('cancel')}</button>
           <button type="submit" class="btn-primary">Confirm Move</button>
         </div>
       </form>`, 'md');
 
     const syncFromSources = () => {
-      const p = stockedProds.find(x => x.id === document.getElementById('wmv-prod').value);
+      const p = stockedProds.find(x => x.id === selectedMoveProdId);
+      if (!p) {
+        document.getElementById('wmv-from').innerHTML = '<option value="UNASSIGNED">-- Select product first --</option>';
+        return;
+      }
       const bd = WMSEngine.getProductBinBreakdown(p, wh.id, whBins);
       const opts = [];
       if (bd.unassignedQty > 0) opts.push(`<option value="UNASSIGNED">Unassigned Stock (${bd.unassignedQty})</option>`);
       bd.entries.forEach(e => opts.push(`<option value="${e.binId}">${e.binCode} (${e.qty})</option>`));
       document.getElementById('wmv-from').innerHTML = opts.join('') || '<option value="UNASSIGNED">Unassigned (0)</option>';
     };
-    document.getElementById('wmv-prod').onchange = syncFromSources;
+
+    movePicker = Utils.mountProductPicker(document.getElementById('wmv-prod-picker'), {
+      products: stockedProds,
+      selectedId: selectedMoveProdId,
+      placeholder: 'Type SKU, Name, Barcode...',
+      metaFn: (p) => `${p.sku || '-'} • OH: ${Number(p.stock?.[wh.id] || 0)}`,
+      onSelect: (p) => {
+        selectedMoveProdId = p?.id || '';
+        syncFromSources();
+      }
+    });
     syncFromSources();
+
+    document.getElementById('wmv-cancel-btn').onclick = () => {
+      movePicker?.destroy?.();
+      window.ERP.closeModal();
+    };
 
     document.getElementById('f-wms-mv').onsubmit = async (e) => {
       e.preventDefault();
+      if (!selectedMoveProdId) return Utils.toast('Select a product first', 'error');
       try {
         await WMSEngine.moveBinToBin({
           warehouseId: wh.id,
           date: document.getElementById('wmv-date').value || Utils.today(),
-          productId: document.getElementById('wmv-prod').value,
+          productId: selectedMoveProdId,
           fromBinId: document.getElementById('wmv-from').value,
           toBinId: document.getElementById('wmv-to').value,
           qty: Number(document.getElementById('wmv-qty').value || 0),
           note: document.getElementById('wmv-note').value
         });
+        movePicker?.destroy?.();
         Utils.closeModal();
         Utils.toast('Bin relocation completed!');
         refresh();
