@@ -35,7 +35,6 @@ function buildProductMovements({ productId, allowedWhIds, whNameMap, purchases, 
   const allowWh = (whId) => !allowedWhIds || allowedWhIds.has(String(whId || ''));
   const whLabel = (whId, fallback = '') => whNameMap[String(whId || '')] || fallback || whId || '-';
 
-  // 1. Opening Stock & Excel Import (from FIFO layers)
   (fifoLayers || []).forEach(l => {
     if (l.productId !== productId) return;
     if (l.source !== 'OPENING' && l.source !== 'IMPORT') return;
@@ -58,7 +57,6 @@ function buildProductMovements({ productId, allowedWhIds, whNameMap, purchases, 
     });
   });
 
-  // 2. Purchases / GRN (IN)
   (purchases || []).forEach(po => {
     if (Array.isArray(po.receipts) && po.receipts.length > 0) {
       po.receipts.forEach(r => {
@@ -108,7 +106,6 @@ function buildProductMovements({ productId, allowedWhIds, whNameMap, purchases, 
     }
   });
 
-  // 3. Sales Orders / Dispatched (OUT)
   (sales || []).forEach(s => {
     (s.items || []).forEach(it => {
       if (it.productId !== productId) return;
@@ -133,7 +130,6 @@ function buildProductMovements({ productId, allowedWhIds, whNameMap, purchases, 
     });
   });
 
-  // 4. Sales Returns (IN) & Purchase Returns (OUT)
   (returns || []).forEach(ret => {
     if (!allowWh(ret.warehouseId)) return;
     const isSaleRet = ret.type === 'SALE_RETURN';
@@ -158,7 +154,6 @@ function buildProductMovements({ productId, allowedWhIds, whNameMap, purchases, 
     });
   });
 
-  // 5. Stock Transfers (From WH -> OUT, To WH -> IN)
   (transfers || []).forEach(tr => {
     getTransferItems(tr).forEach(it => {
       if (it.productId !== productId) return;
@@ -199,7 +194,6 @@ function buildProductMovements({ productId, allowedWhIds, whNameMap, purchases, 
     });
   });
 
-  // 6. Stock Adjustments (IN / OUT)
   (adjustments || []).forEach(adj => {
     getAdjustmentItems(adj).forEach(it => {
       if (it.productId !== productId) return;
@@ -224,7 +218,6 @@ function buildProductMovements({ productId, allowedWhIds, whNameMap, purchases, 
     });
   });
 
-  // 7. WMS Direct In / Out (Excludes PO/SO logs to prevent double-counting)
   (wmsLogs || []).forEach(l => {
     if (l.productId !== productId) return;
     if (l.refType !== 'DIRECT' || (l.type !== 'IN' && l.type !== 'OUT')) return;
@@ -248,7 +241,6 @@ function buildProductMovements({ productId, allowedWhIds, whNameMap, purchases, 
     });
   });
 
-  // 8. BOM Productions (Finished -> IN, Components -> OUT)
   (productions || []).forEach(pr => {
     if (pr.productId === productId && allowWh(pr.warehouseId) && Number(pr.qty || 0) > 0) {
       rows.push({
@@ -324,72 +316,75 @@ export async function renderProductLedger(container) {
     return;
   }
 
-  let selectedProdId = products[0].id;
-  let selectedWhId = ''; // '' = All Allowed Warehouses
+  let selectedProdId = ''; // Starts BLANK until user searches/selects or scans
+  let selectedWhId = '';
   let fromDate = '';
   let toDate = Utils.today();
-  let dirFilter = ''; // '' | 'IN' | 'OUT'
+  let dirFilter = '';
   let searchQ = '';
   let curPage = 1;
   let pageSize = 50;
 
   container.innerHTML = `
-    <!-- Filter & Action Bar -->
-    <div class="card p-3.5 mb-4 space-y-3">
-      <div class="flex flex-wrap gap-2 items-end justify-between">
-        <div class="flex flex-wrap gap-2 items-end flex-1">
-          <div class="min-w-[230px] flex-1 max-w-md">
-            <label class="text-[11px] font-bold text-slate-600 block mb-0.5"><i class="fa-solid fa-box text-blue-600 mr-1"></i>Select Product (Stock Card)</label>
-            <div class="flex gap-1">
-              <select id="pl-prod" class="input-field text-xs flex-1 font-semibold">
-                ${products.map(p => `<option value="${p.id}">${p.sku} —${p.name}</option>`).join('')}
-              </select>
-              <button type="button" id="pl-scan" class="btn-secondary px-2.5 text-xs text-blue-700 border-blue-200 bg-blue-50/70 shrink-0" title="Scan Product Barcode"><i class="fa-solid fa-barcode"></i></button>
-            </div>
-          </div>
-
-          <div>
-            <label class="text-[11px] font-semibold text-slate-600 block mb-0.5">Warehouse</label>
-            <select id="pl-wh" class="input-field w-40 text-xs">
-              <option value="">All My Locations</option>
-              ${warehouses.map(w => `<option value="${w.id}">${w.name}</option>`).join('')}
-            </select>
-          </div>
-
-          <div>
-            <label class="text-[11px] font-semibold text-slate-600 block mb-0.5">From Date</label>
-            <input id="pl-from" type="date" class="input-field w-36 text-xs" value="${fromDate}" />
-          </div>
-
-          <div>
-            <label class="text-[11px] font-semibold text-slate-600 block mb-0.5">To Date</label>
-            <input id="pl-to" type="date" class="input-field w-36 text-xs" value="${toDate}" />
-          </div>
-
-          <div>
-            <label class="text-[11px] font-semibold text-slate-600 block mb-0.5">Direction</label>
-            <select id="pl-dir" class="input-field w-28 text-xs">
-              <option value="">All</option>
-              <option value="IN">IN (+)</option>
-              <option value="OUT">OUT (-)</option>
-            </select>
-          </div>
-
-          <div>
-            <label class="text-[11px] font-semibold text-slate-600 block mb-0.5">Search</label>
-            <input id="pl-q" class="input-field w-40 text-xs" placeholder="Ref, Party, Note..." />
+    <!-- Clean 2-Row Filter & Action Card -->
+    <div class="card p-3.5 mb-4 space-y-2.5">
+      <!-- Row 1: Blank Keyword Product Search + Scan + Location + Dates -->
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+        <div class="md:col-span-5">
+          <label class="text-[11px] font-bold text-slate-600 block mb-1">
+            <i class="fa-solid fa-box text-blue-600 mr-1"></i>Product (Type SKU, Name, Barcode...)
+          </label>
+          <div class="flex gap-1.5">
+            <div id="pl-prod-picker" class="flex-1"></div>
+            <button type="button" id="pl-scan" class="btn-secondary px-2.5 text-xs text-blue-700 border-blue-200 bg-blue-50/70 shrink-0" title="Scan Product Barcode">
+              <i class="fa-solid fa-qrcode"></i>
+            </button>
           </div>
         </div>
+        <div class="md:col-span-3">
+          <label class="text-[11px] font-semibold text-slate-600 block mb-1">Warehouse / Location</label>
+          <select id="pl-wh" class="input-field text-xs">
+            <option value="">All My Locations</option>
+            ${warehouses.map(w => `<option value="${w.id}">${w.name}</option>`).join('')}
+          </select>
+        </div>
+        <div class="md:col-span-2">
+          <label class="text-[11px] font-semibold text-slate-600 block mb-1">From Date</label>
+          <input id="pl-from" type="date" class="input-field text-xs" value="${fromDate}" />
+        </div>
+        <div class="md:col-span-2">
+          <label class="text-[11px] font-semibold text-slate-600 block mb-1">To Date</label>
+          <input id="pl-to" type="date" class="input-field text-xs" value="${toDate}" />
+        </div>
+      </div>
 
-        <div class="flex flex-wrap gap-1.5 shrink-0">
+      <!-- Row 2: Keyword Filter + Direction + Page Size + Print / Export -->
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
+        <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+          <div class="relative flex-1 max-w-xs">
+            <i class="fa-solid fa-magnifying-glass absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[11px]"></i>
+            <input id="pl-q" class="input-field pl-7 text-xs w-full" placeholder="Filter by Ref, Source, Party, Note..." />
+          </div>
+          <select id="pl-dir" class="input-field w-28 text-xs">
+            <option value="">All In/Out</option>
+            <option value="IN">IN (+)</option>
+            <option value="OUT">OUT (-)</option>
+          </select>
           <select id="pl-pgsize" class="input-field w-24 text-xs" title="Rows per page">
             <option value="25">25 / pg</option>
             <option value="50" selected>50 / pg</option>
             <option value="100">100 / pg</option>
             <option value="99999">All</option>
           </select>
-          <button type="button" id="pl-print" class="btn-primary text-xs bg-slate-800"><i class="fa-solid fa-print"></i> Print Stock Card</button>
-          <button type="button" id="pl-exp" class="btn-secondary text-xs"><i class="fa-solid fa-file-excel text-emerald-600"></i> ${i18n.t('export_excel') || 'Export'}</button>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" id="pl-print" class="btn-primary text-xs bg-slate-800 hover:bg-slate-900">
+            <i class="fa-solid fa-print"></i> Print Stock Card
+          </button>
+          <button type="button" id="pl-exp" class="btn-secondary text-xs">
+            <i class="fa-solid fa-file-excel text-emerald-600"></i> ${i18n.t('export_excel') || 'Export'}
+          </button>
         </div>
       </div>
     </div>
@@ -397,21 +392,21 @@ export async function renderProductLedger(container) {
     <!-- KPI Summary Strip -->
     <div id="pl-kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4"></div>
 
-    <!-- Ledger Table -->
+    <!-- Ledger Table (Sortable Headers) -->
     <div class="card overflow-hidden">
       <div class="overflow-x-auto">
-        <table class="w-full text-xs text-left">
-          <thead class="bg-slate-50 border-b text-slate-600">
+        <table id="pl-table" class="w-full text-xs text-left">
+          <thead class="bg-slate-50 border-b text-slate-600 select-none">
             <tr>
-              <th class="p-3">Date</th>
-              <th class="p-3">Source / Type</th>
-              <th class="p-3">Ref Doc No</th>
-              <th class="p-3">Location</th>
-              <th class="p-3">Party / Remarks</th>
-              <th class="p-3 text-right text-emerald-700">IN (+)</th>
-              <th class="p-3 text-right text-rose-600">OUT (-)</th>
-              <th class="p-3 text-right text-blue-700">Balance</th>
-              ${canCost() ? `<th class="p-3 text-right">Unit Cost</th>` : ''}
+              <th class="p-3">Date <i class="fa-solid fa-sort text-[10px] text-slate-300 ml-0.5"></i></th>
+              <th class="p-3">Source / Type <i class="fa-solid fa-sort text-[10px] text-slate-300 ml-0.5"></i></th>
+              <th class="p-3">Ref Doc No <i class="fa-solid fa-sort text-[10px] text-slate-300 ml-0.5"></i></th>
+              <th class="p-3">Location <i class="fa-solid fa-sort text-[10px] text-slate-300 ml-0.5"></i></th>
+              <th class="p-3">Party / Remarks <i class="fa-solid fa-sort text-[10px] text-slate-300 ml-0.5"></i></th>
+              <th class="p-3 text-right text-emerald-700">IN (+) <i class="fa-solid fa-sort text-[10px] text-slate-300 ml-0.5"></i></th>
+              <th class="p-3 text-right text-rose-600">OUT (-) <i class="fa-solid fa-sort text-[10px] text-slate-300 ml-0.5"></i></th>
+              <th class="p-3 text-right text-blue-700">Balance <i class="fa-solid fa-sort text-[10px] text-slate-300 ml-0.5"></i></th>
+              ${canCost() ? `<th class="p-3 text-right">Unit Cost <i class="fa-solid fa-sort text-[10px] text-slate-300 ml-0.5"></i></th>` : ''}
             </tr>
           </thead>
           <tbody id="pl-tbody" class="divide-y"></tbody>
@@ -424,8 +419,23 @@ export async function renderProductLedger(container) {
   let lastComputed = { prod: null, openingBal: 0, totalIn: 0, totalOut: 0, closingBal: 0, displayRows: [] };
 
   const draw = () => {
-    const prod = products.find(p => p.id === selectedProdId) || products[0];
-    if (!prod) return;
+    const colSpan = canCost() ? 9 : 8;
+    const prod = selectedProdId ? products.find(p => p.id === selectedProdId) : null;
+
+    if (!prod) {
+      lastComputed = { prod: null, openingBal: 0, totalIn: 0, totalOut: 0, closingBal: 0, displayRows: [] };
+      document.getElementById('pl-kpis').innerHTML = '';
+      document.getElementById('pl-tbody').innerHTML = `
+        <tr>
+          <td colspan="${colSpan}" class="p-10 text-center text-slate-400">
+            <i class="fa-solid fa-magnifying-glass text-2xl text-slate-300 mb-2"></i>
+            <div class="text-sm font-semibold text-slate-600">Search or Scan a Product to view its Stock Card</div>
+            <div class="text-xs mt-0.5">အပေါ်ရှိ Product အကွက်တွင် SKU၊ အမည် သို့မဟုတ် Barcode ရိုက်ရှာပြီး ရွေးချယ်ပါ။</div>
+          </td>
+        </tr>`;
+      document.getElementById('pl-pager').innerHTML = '';
+      return;
+    }
 
     const allMovs = buildProductMovements({
       productId: prod.id,
@@ -438,7 +448,6 @@ export async function renderProductLedger(container) {
       ? allMovs.filter(r => r.warehouseId === String(selectedWhId))
       : allMovs;
 
-    // Compute exact running balance chronologically across all scoped movements
     let running = 0;
     let openingBal = 0;
     let totalIn = 0;
@@ -462,20 +471,17 @@ export async function renderProductLedger(container) {
     }
 
     const closingBal = openingBal + totalIn - totalOut;
-
-    // Reconcile against live System On-Hand
     const systemOnHand = selectedWhId
       ? Number(prod.stock?.[selectedWhId] || 0)
       : warehouses.reduce((s, w) => s + Number(prod.stock?.[w.id] || 0), 0);
     const allTimeEndBal = whScoped.reduce((a, r) => a + Number(r.inQty || 0) - Number(r.outQty || 0), 0);
     const variance = systemOnHand - allTimeEndBal;
 
-    // Apply direction & keyword filter without altering the accurate running balance column
     const q = searchQ.trim().toLowerCase();
     const displayRows = inPeriodRows.filter(r => {
       if (dirFilter === 'IN' && r.inQty <= 0) return false;
       if (dirFilter === 'OUT' && r.outQty <= 0) return false;
-      if (q && !`${r.source} ${r.refNo} ${r.warehouseName} ${r.party} ${r.note}`.toLowerCase().includes(q)) return false;
+      if (q && !`${r.date} ${r.source} ${r.refNo} ${r.warehouseName} ${r.party} ${r.note}`.toLowerCase().includes(q)) return false;
       return true;
     });
 
@@ -508,7 +514,6 @@ export async function renderProductLedger(container) {
 
     const tbody = document.getElementById('pl-tbody');
     const pager = document.getElementById('pl-pager');
-    const colSpan = canCost() ? 9 : 8;
 
     const res = Utils.paginateTable({
       rows: displayRows,
@@ -518,11 +523,11 @@ export async function renderProductLedger(container) {
       pagerEl: pager,
       renderRow: (r) => `
         <tr class="hover:bg-slate-50">
-          <td class="p-3 font-mono whitespace-nowrap">${r.date}</td>
-          <td class="p-3"><span class="badge ${r.badgeCls}">${r.source}</span></td>
-          <td class="p-3 font-mono font-bold text-slate-800">${r.refNo}</td>
-          <td class="p-3">${r.warehouseName}</td>
-          <td class="p-3">
+          <td class="p-3 font-mono whitespace-nowrap" data-sort="${r.date}">${r.date}</td>
+          <td class="p-3" data-sort="${r.source}"><span class="badge ${r.badgeCls}">${r.source}</span></td>
+          <td class="p-3 font-mono font-bold text-slate-800" data-sort="${r.refNo}">${r.refNo}</td>
+          <td class="p-3" data-sort="${r.warehouseName}">${r.warehouseName}</td>
+          <td class="p-3" data-sort="${r.party || ''}">
             <div class="font-semibold text-slate-700">${r.party || '-'}</div>
             ${r.note ? `<div class="text-[10px] text-slate-400 max-w-[220px] truncate">${r.note}</div>` : ''}
           </td>
@@ -535,10 +540,25 @@ export async function renderProductLedger(container) {
       onPageChange: (nextPg) => { curPage = nextPg; draw(); }
     });
     curPage = res.page;
+    Utils.enableTableSort?.(container);
   };
 
-  // Wire Controls
-  document.getElementById('pl-prod').onchange = (e) => { selectedProdId = e.target.value; curPage = 1; draw(); };
+  const picker = Utils.mountProductPicker(document.getElementById('pl-prod-picker'), {
+    products,
+    selectedId: '',
+    compact: false,
+    placeholder: 'Type SKU, Name, Barcode or Category...',
+    metaFn: (p) => {
+      const tot = warehouses.reduce((s, w) => s + Number(p.stock?.[w.id] || 0), 0);
+      return `${p.sku || '-'} • OH: ${tot} ${p.unit || ''}`;
+    },
+    onSelect: (p) => {
+      selectedProdId = p?.id || '';
+      curPage = 1;
+      draw();
+    }
+  });
+
   document.getElementById('pl-wh').onchange = (e) => { selectedWhId = e.target.value; curPage = 1; draw(); };
   document.getElementById('pl-from').onchange = (e) => { fromDate = e.target.value; curPage = 1; draw(); };
   document.getElementById('pl-to').onchange = (e) => { toDate = e.target.value; curPage = 1; draw(); };
@@ -554,7 +574,7 @@ export async function renderProductLedger(container) {
     );
     if (!hit) return Utils.toast(`Product not found for code: ${code}`, 'error');
     selectedProdId = hit.id;
-    document.getElementById('pl-prod').value = hit.id;
+    picker?.setProduct(hit);
     curPage = 1;
     draw();
     Utils.toast(`Loaded Stock Card: ${hit.name}`);
@@ -562,7 +582,7 @@ export async function renderProductLedger(container) {
 
   document.getElementById('pl-exp').onclick = () => {
     const { prod, displayRows } = lastComputed;
-    if (!prod) return;
+    if (!prod) return Utils.toast('Select a product first', 'warning');
     const rows = displayRows.map(r => ({
       Date: r.date,
       SKU: prod.sku,
@@ -582,7 +602,7 @@ export async function renderProductLedger(container) {
 
   document.getElementById('pl-print').onclick = () => {
     const { prod, openingBal, totalIn, totalOut, closingBal, displayRows } = lastComputed;
-    if (!prod) return;
+    if (!prod) return Utils.toast('Select a product first', 'warning');
     const whTitle = selectedWhId ? whNameMap[selectedWhId] : 'All Locations';
     const bodyHTML = `
       <table>
