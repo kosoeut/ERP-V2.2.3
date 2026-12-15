@@ -24,62 +24,104 @@ export const PURCHASE_PIPELINE_STAGES = [
 export const StockControl = {
   buildInventoryMatrix(products = [], sales = [], purchases = [], warehouses = []) {
     const byProduct = {};
-    const whMap = {};
-    warehouses.forEach(w => { whMap[w.id] = w; });
+    const prodMap = new Map(products.map(p => [p.id, p]));
 
     products.forEach(p => {
       const byWh = {};
       let onHand = 0;
       warehouses.forEach(w => {
         const oh = Number(p.stock?.[w.id] || 0);
-        byWh[w.id] = { onHand: oh, reserved: 0, available: oh, incoming: 0, projected: oh };
+        byWh[w.id] = { onHand: oh, reserved: 0, available: oh, incoming: 0, projected: oh, directOnHand: oh, canMake: 0 };
         onHand += oh;
       });
       Object.entries(p.stock || {}).forEach(([whId, qty]) => {
         if (!byWh[whId]) {
           const oh = Number(qty || 0);
-          byWh[whId] = { onHand: oh, reserved: 0, available: oh, incoming: 0, projected: oh };
+          byWh[whId] = { onHand: oh, reserved: 0, available: oh, incoming: 0, projected: oh, directOnHand: oh, canMake: 0 };
           onHand += oh;
         }
       });
-      byProduct[p.id] = { onHand, reserved: 0, available: onHand, incoming: 0, projected: onHand, byWarehouse: byWh };
+      byProduct[p.id] = {
+        onHand,
+        directOnHand: onHand,
+        canMake: 0,
+        reserved: 0,
+        available: onHand,
+        incoming: 0,
+        projected: onHand,
+        byWarehouse: byWh
+      };
     });
 
+    // Reserve open SO lines (unexploded BOM SO lines reserve their component Parts!)
     (sales || []).forEach(s => {
       if (s.orderStage === 'Cancelled') return;
       (s.items || []).forEach(it => {
         const pid = it.productId;
-        if (!byProduct[pid]) return;
+        const prod = prodMap.get(pid);
+        if (!prod || !byProduct[pid]) return;
         const ord = Number(it.qty || 0);
         const del = it.deliveredQty !== undefined ? Number(it.deliveredQty) : ord;
         const resQty = Math.max(0, ord - del);
         if (resQty <= 0) return;
         const whId = it.warehouseId || s.warehouseId;
-        byProduct[pid].reserved += resQty;
-        if (whId && byProduct[pid].byWarehouse[whId]) {
-          byProduct[pid].byWarehouse[whId].reserved += resQty;
+
+        if (prod.type === 'bom' && Array.isArray(prod.bom) && prod.bom.length) {
+          prod.bom.forEach(comp => {
+            const cEntry = byProduct[comp.productId];
+            if (!cEntry) return;
+            const compRes = resQty * Math.max(0, Number(comp.qty || 1));
+            cEntry.reserved += compRes;
+            if (whId && cEntry.byWarehouse[whId]) {
+              cEntry.byWarehouse[whId].reserved += compRes;
+            }
+          });
+        } else {
+          byProduct[pid].reserved += resQty;
+          if (whId && byProduct[pid].byWarehouse[whId]) {
+            byProduct[pid].byWarehouse[whId].reserved += resQty;
+          }
         }
       });
     });
 
+    // Incoming open PO lines (unexploded BOM PO lines also add incoming to component Parts!)
     (purchases || []).forEach(po => {
       if (po.purchaseStage === 'Cancelled') return;
       (po.items || []).forEach(it => {
         const pid = it.productId;
-        if (!byProduct[pid]) return;
+        const prod = prodMap.get(pid);
+        if (!prod || !byProduct[pid]) return;
         const ord = Number(it.qty || 0);
         const rec = it.receivedQty !== undefined ? Number(it.receivedQty) : ord;
         const incQty = Math.max(0, ord - rec);
         if (incQty <= 0) return;
         const whId = it.warehouseId || po.warehouseId;
+
         byProduct[pid].incoming += incQty;
         if (whId && byProduct[pid].byWarehouse[whId]) {
           byProduct[pid].byWarehouse[whId].incoming += incQty;
         }
+
+        if (prod.type === 'bom' && Array.isArray(prod.bom) && prod.bom.length) {
+          prod.bom.forEach(comp => {
+            const cEntry = byProduct[comp.productId];
+            if (!cEntry) return;
+            const compInc = incQty * Math.max(0, Number(comp.qty || 1));
+            cEntry.incoming += compInc;
+            if (whId && cEntry.byWarehouse[whId]) {
+              cEntry.byWarehouse[whId].incoming += compInc;
+            }
+          });
+        }
       });
     });
 
-    Object.values(byProduct).forEach(entry => {
+    // First pass: finalize standalone products and parts
+    products.forEach(p => {
+      if (p.type === 'bom') return;
+      const entry = byProduct[p.id];
+      if (!entry) return;
       entry.available = Math.max(0, entry.onHand - entry.reserved);
       entry.projected = entry.available + entry.incoming;
       Object.values(entry.byWarehouse).forEach(w => {
@@ -88,24 +130,97 @@ export const StockControl = {
       });
     });
 
+    // Second pass: compute BOM producible sets from component Parts (even if not yet produced!)
+    products.forEach(p => {
+      if (p.type !== 'bom') return;
+      const entry = byProduct[p.id];
+      if (!entry) return;
+      const comps = Array.isArray(p.bom) ? p.bom : [];
+      const directAvailable = Math.max(0, entry.directOnHand - entry.reserved);
+
+      let totalCanMake = 0;
+      if (comps.length) {
+        let minSets = Infinity;
+        comps.forEach(c => {
+          const req = Math.max(0.0001, Number(c.qty || 1));
+          const compAvail = byProduct[c.productId]?.available ?? 0;
+          minSets = Math.min(minSets, Math.floor(compAvail / req));
+        });
+        totalCanMake = minSets === Infinity ? 0 : Math.max(0, minSets);
+      }
+
+      entry.canMake = totalCanMake;
+      entry.onHand = entry.directOnHand + totalCanMake;
+      entry.available = directAvailable + totalCanMake;
+      entry.projected = entry.available + entry.incoming;
+
+      Object.entries(entry.byWarehouse).forEach(([whId, w]) => {
+        const directWhAvail = Math.max(0, w.directOnHand - w.reserved);
+        let whCanMake = 0;
+        if (comps.length) {
+          let minWhSets = Infinity;
+          comps.forEach(c => {
+            const req = Math.max(0.0001, Number(c.qty || 1));
+            const compWhAvail = byProduct[c.productId]?.byWarehouse?.[whId]?.available ?? 0;
+            minWhSets = Math.min(minWhSets, Math.floor(compWhAvail / req));
+          });
+          whCanMake = minWhSets === Infinity ? 0 : Math.max(0, minWhSets);
+        }
+        w.canMake = whCanMake;
+        w.onHand = w.directOnHand + whCanMake;
+        w.available = directWhAvail + whCanMake;
+        w.projected = w.available + w.incoming;
+      });
+    });
+
     return { byProduct };
   },
 
-  getAvailableForSale(product, warehouseId, sales = [], excludeSaleId = null) {
+  getAvailableForSale(product, warehouseId, sales = [], excludeSaleId = null, allProducts = null) {
+    if (!product) return { onHand: 0, reserved: 0, available: 0, canMake: 0 };
+
+    if (product.type === 'bom' && Array.isArray(product.bom) && product.bom.length && Array.isArray(allProducts)) {
+      let minWhSets = Infinity;
+      product.bom.forEach(c => {
+        const raw = allProducts.find(x => x.id === c.productId);
+        const req = Math.max(0.0001, Number(c.qty || 1));
+        const st = this.getAvailableForSale(raw, warehouseId, sales, excludeSaleId, null);
+        minWhSets = Math.min(minWhSets, Math.floor(st.available / req));
+      });
+      const canMake = minWhSets === Infinity ? 0 : Math.max(0, minWhSets);
+      const directOh = Number(product.stock?.[warehouseId] || 0);
+      return {
+        onHand: directOh + canMake,
+        reserved: 0,
+        available: directOh + canMake,
+        canMake
+      };
+    }
+
     const onHand = Number(product?.stock?.[warehouseId] || 0);
     let reserved = 0;
     (sales || []).forEach(s => {
       if (!s || s.id === excludeSaleId || s.orderStage === 'Cancelled') return;
       (s.items || []).forEach(it => {
-        if (it.productId !== product?.id) return;
         const wh = it.warehouseId || s.warehouseId;
         if (String(wh) !== String(warehouseId)) return;
         const ord = Number(it.qty || 0);
         const del = it.deliveredQty !== undefined ? Number(it.deliveredQty) : ord;
-        reserved += Math.max(0, ord - del);
+        const rem = Math.max(0, ord - del);
+        if (rem <= 0) return;
+
+        if (it.productId === product?.id) {
+          reserved += rem;
+        } else if (Array.isArray(allProducts)) {
+          const lineProd = allProducts.find(p => p.id === it.productId);
+          if (lineProd?.type === 'bom' && Array.isArray(lineProd.bom)) {
+            const compHit = lineProd.bom.find(c => c.productId === product?.id);
+            if (compHit) reserved += rem * Math.max(0, Number(compHit.qty || 1));
+          }
+        }
       });
     });
-    return { onHand, reserved, available: Math.max(0, onHand - reserved) };
+    return { onHand, reserved, available: Math.max(0, onHand - reserved), canMake: 0 };
   },
 
   resolveSalesStage(sale, picklists = [], deliveries = []) {
@@ -145,25 +260,83 @@ export const StockControl = {
     return list.find(s => s.id === stageId) || { id: stageId, label: stageId, badge: 'bg-slate-100 text-slate-700' };
   },
 
-  async createPicklistFromSale(sale, warehouses = [], bins = []) {
-    const items = (sale.items || []).map((it, idx) => {
+  // Mandatory BOM -> Component Parts explosion starting at Picklist generation
+  async createPicklistFromSale(sale, warehouses = [], bins = [], productsList = null) {
+    const [products, allBins] = await Promise.all([
+      productsList ? Promise.resolve(productsList) : DB.getAll('products').catch(() => []),
+      bins?.length ? Promise.resolve(bins) : DB.getAll('warehouseBins').catch(() => [])
+    ]);
+
+    const resolveSuggestedBin = (prodObj, whId) => {
+      if (!prodObj || !whId) return '';
+      const bMap = prodObj.binStock?.[whId] || {};
+      const bestEntry = Object.entries(bMap)
+        .filter(([, q]) => Number(q) > 0)
+        .sort((a, b) => Number(b[1]) - Number(a[1]))[0];
+      if (!bestEntry) return '';
+      const binObj = allBins.find(b => b.id === bestEntry[0]);
+      return binObj?.code || '';
+    };
+
+    const items = [];
+    (sale.items || []).forEach((it, idx) => {
       const ord = Number(it.qty || 0);
       const del = it.deliveredQty !== undefined ? Number(it.deliveredQty) : ord;
       const rem = Math.max(0, ord - del);
-      return {
-        lineIndex: idx,
-        productId: it.productId,
-        sku: it.sku || '',
-        name: it.name,
-        warehouseId: it.warehouseId || sale.warehouseId,
-        warehouseName: it.warehouseName || warehouses.find(w => w.id === (it.warehouseId || sale.warehouseId))?.name || '-',
-        binCode: it.binCode || '',
-        orderQty: ord,
-        deliveredQty: del,
-        pickQty: rem > 0 ? rem : ord,
-        picked: false
-      };
-    }).filter(i => i.pickQty > 0);
+      if (rem <= 0) return;
+
+      const prod = products.find(p => p.id === it.productId);
+      const prefWhId = it.warehouseId || sale.warehouseId;
+
+      if (prod && prod.type === 'bom' && Array.isArray(prod.bom) && prod.bom.length) {
+        prod.bom.forEach(comp => {
+          const raw = products.find(x => x.id === comp.productId);
+          const ratio = Math.max(0, Number(comp.qty || 1));
+          const compQty = rem * ratio;
+          if (compQty <= 0) return;
+
+          const targetWh = (prefWhId && Number(raw?.stock?.[prefWhId] || 0) >= compQty ? warehouses.find(w => w.id === prefWhId) : null)
+            || warehouses.find(w => Number(raw?.stock?.[w.id] || 0) >= compQty)
+            || warehouses.find(w => Number(raw?.stock?.[w.id] || 0) > 0)
+            || warehouses.find(w => w.id === prefWhId)
+            || warehouses[0];
+          const targetWhId = targetWh?.id || prefWhId || '';
+
+          items.push({
+            lineIndex: idx,
+            fromBomId: prod.id,
+            fromBomSku: prod.sku || '',
+            fromBomName: prod.name || it.name,
+            bomOrderQty: rem,
+            bomRatio: ratio,
+            productId: comp.productId,
+            sku: raw?.sku || '',
+            name: raw?.name || comp.productId,
+            warehouseId: targetWhId,
+            warehouseName: targetWh?.name || '-',
+            binCode: resolveSuggestedBin(raw, targetWhId),
+            orderQty: compQty,
+            deliveredQty: 0,
+            pickQty: compQty,
+            picked: false
+          });
+        });
+      } else {
+        items.push({
+          lineIndex: idx,
+          productId: it.productId,
+          sku: prod?.sku || it.sku || '',
+          name: it.name || prod?.name || '',
+          warehouseId: prefWhId,
+          warehouseName: it.warehouseName || warehouses.find(w => w.id === prefWhId)?.name || '-',
+          binCode: it.binCode || resolveSuggestedBin(prod, prefWhId),
+          orderQty: ord,
+          deliveredQty: del,
+          pickQty: rem,
+          picked: false
+        });
+      }
+    });
 
     if (!items.length) throw new Error('No items remaining to pick for this Sales Order');
 
@@ -199,7 +372,7 @@ export const StockControl = {
           <tr>
             <th>#</th>
             <th>SKU</th>
-            <th>Product Description</th>
+            <th>Product / Part Description</th>
             <th>Pickup Warehouse</th>
             <th>Shelf / Bin</th>
             <th style="text-align:right;">Pick Qty</th>
@@ -211,7 +384,10 @@ export const StockControl = {
             <tr>
               <td>${idx + 1}</td>
               <td style="font-family:monospace;">${i.sku || '-'}</td>
-              <td><strong>${i.name}</strong></td>
+              <td>
+                <strong>${i.name}</strong>
+                ${i.fromBomName ? `<div style="font-size:10px;color:#6d28d9;margin-top:1px;">From BOM: ${i.fromBomName} (×${i.bomRatio || 1}/set)</div>` : ''}
+              </td>
               <td>${i.warehouseName || '-'}</td>
               <td style="font-family:monospace;font-weight:700;">${i.binCode || '-'}</td>
               <td style="text-align:right;font-weight:800;">${i.pickQty}</td>
@@ -239,7 +415,7 @@ export const StockControl = {
   printDeliveryDocument(delivery, settings = {}) {
     if (!delivery) return;
     const pc = settings.printConfig || {};
-    const docType = pc.deliveryDocType || 'waybill'; // 'waybill' | 'delivery_note'
+    const docType = pc.deliveryDocType || 'waybill';
     if (docType !== 'delivery_note') {
       return Utils.printDHLWaybill(delivery, settings);
     }
@@ -260,7 +436,10 @@ export const StockControl = {
             <tr>
               <td>${idx + 1}</td>
               <td style="font-family:monospace;">${i.sku || '-'}</td>
-              <td><strong>${i.name || ''}</strong></td>
+              <td>
+                <strong>${i.name || ''}</strong>
+                ${i.fromBomName ? `<div style="font-size:10px;color:#6d28d9;margin-top:1px;">Component of: ${i.fromBomName}</div>` : ''}
+              </td>
               <td>
                 <div>${i.warehouseName || '-'}</div>
                 ${i.binCode ? `<div style="font-size:10px;color:#475569;font-family:monospace;margin-top:2px;">Bin: ${i.binCode}</div>` : ''}
