@@ -1,4 +1,7 @@
+import { i18n } from './i18n.js';
+
 const BRAND_CACHE_KEY = 'smartbiz_brand_cache';
+const DOCNO_CACHE_KEY = 'smartbiz_docno_cfg';
 const MODAL_SIZES = {
   sm: 'max-w-md',
   md: 'max-w-xl',
@@ -186,9 +189,30 @@ export const Utils = {
   },
 
   genDocNo(prefix) {
-    const d = new Date();
-    const stamp = `${d.getFullYear().toString().slice(-2)}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-    return `${prefix}-${stamp}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const key = String(prefix || 'DOC').trim().toUpperCase();
+    let cfg = {};
+    try {
+      cfg = JSON.parse(localStorage.getItem(DOCNO_CACHE_KEY) || '{}') || {};
+    } catch (_) {}
+
+    const entry = cfg[key] || {
+      label: key,
+      prefix: key.endsWith('-') ? key : `${key}-`,
+      nextNo: 1,
+      digits: 4
+    };
+    const nextNum = Math.max(1, Number(entry.nextNo) || 1);
+    const padLen = Math.min(8, Math.max(1, Number(entry.digits) || 4));
+    const docPrefix = entry.prefix !== undefined ? String(entry.prefix) : `${key}-`;
+    const formatted = `${docPrefix}${String(nextNum).padStart(padLen, '0')}`;
+
+    cfg[key] = { ...entry, prefix: docPrefix, nextNo: nextNum + 1, digits: padLen };
+    try {
+      localStorage.setItem(DOCNO_CACHE_KEY, JSON.stringify(cfg));
+    } catch (_) {}
+    window.__ERP_PERSIST_DOCNO__?.(cfg);
+
+    return formatted;
   },
 
   nl2br(str) {
@@ -718,10 +742,11 @@ export const Utils = {
   toast(message, type = 'success') {
     const container = document.getElementById('toast-container');
     if (!container) return;
+    const localized = i18n?.translateAlert ? i18n.translateAlert(message) : String(message ?? '');
     const colors = { success: 'bg-emerald-600 text-white', error: 'bg-rose-600 text-white', info: 'bg-blue-600 text-white', warning: 'bg-amber-500 text-white' };
     const el = document.createElement('div');
     el.className = `${colors[type] || colors.info} px-4 py-2.5 rounded-xl shadow-lg text-xs md:text-sm font-semibold transition-opacity`;
-    el.textContent = message;
+    el.textContent = localized;
     container.appendChild(el);
     setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 3000);
   },
