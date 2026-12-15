@@ -1,5 +1,5 @@
-const CACHE_NAME = 'smartbiz-erp-v2.2';
-const STATIC_ASSETS = ['./', './index.html', './css/style.css', './manifest.json'];
+const CACHE_NAME = 'smartbiz-erp-v2.3';
+const STATIC_ASSETS = ['./', './index.html', './stock-check.html', './css/style.css', './css/print.css', './manifest.json'];
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
