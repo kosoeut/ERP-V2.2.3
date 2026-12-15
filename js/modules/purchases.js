@@ -295,7 +295,6 @@ export async function renderPurchases(container) {
           <div><label class="text-[11px] font-semibold text-slate-600 block mb-0.5">Payment Term</label><select id="po-term" class="input-field text-xs py-1.5">${payTerms.map(t => `<option value="${t.id}" data-days="${t.days}" ${t.id === po.paymentTermId ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>
         </div>
 
-        <!-- Unified Compact Line Items Card -->
         <div class="border border-slate-200 rounded-xl overflow-hidden bg-white">
           <div class="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
@@ -775,4 +774,341 @@ export async function renderPurchaseReturns(container) {
   document.getElementById('btn-exp-pret').onclick = () => ExcelTool.exportJSON(poReturns, `Purchase_Returns_${Utils.today()}.xlsx`, 'PurchaseReturns');
   drawList();
 }
+
+/* =========================================================
+3. SUPPLIERS & VENDOR MASTER (360° PAYABLE LEDGER + EXCEL IMPORT/EXPORT)
+   ========================================================= */
+export async function renderSuppliers(container) {
+  const [suppliers, allPurchases, allPayments, payMethods] = await Promise.all([
+    DB.getAll('suppliers'),
+    DB.getAll('purchases').catch(() => []),
+    DB.getAll('payments').catch(() => []),
+    DB.getAll('paymentMethods').catch(() => [])
+  ]);
+
+  const getSupplierStats = (sup) => {
+    const pos = allPurchases.filter(p => p.supplierId === sup.id || (!p.supplierId && p.supplierName === sup.name));
+    const totalPurchased = pos.reduce((a, p) => a + Number(p.grandTotal ?? p.total ?? 0), 0);
+    const totalPaid = pos.reduce((a, p) => a + Number(p.paidAmount || 0), 0);
+    const totalDue = pos.reduce((a, p) => a + Number(p.dueAmount || 0), 0);
+    return { pos, poCount: pos.length, totalPurchased, totalPaid, totalDue };
+  };
+
+  const grandPurchased = suppliers.reduce((a, s) => a + getSupplierStats(s).totalPurchased, 0);
+  const grandDue = suppliers.reduce((a, s) => a + getSupplierStats(s).totalDue, 0);
+  const activeCount = suppliers.filter(s => s.active !== false).length;
+
+  let curPage = 1;
+  let pageSize = 50;
+
+  container.innerHTML = `
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+      <div class="kpi-card"><p class="text-xs text-slate-500">Total Suppliers</p><p class="text-xl font-bold text-slate-800">${suppliers.length}</p></div>
+      <div class="kpi-card"><p class="text-xs text-slate-500">Active Vendors</p><p class="text-xl font-bold text-emerald-600">${activeCount}</p></div>
+      <div class="kpi-card"><p class="text-xs text-slate-500">Total Purchase Volume</p><p class="text-xl font-bold text-blue-600">${Utils.formatMoney(grandPurchased)}</p></div>
+      <div class="kpi-card"><p class="text-xs text-slate-500">Payables Due (A/P)</p><p class="text-xl font-bold text-rose-600">${Utils.formatMoney(grandDue)}</p></div>
+    </div>
+
+    <div class="flex flex-wrap gap-2 justify-between items-center mb-3">
+      <div class="flex flex-wrap gap-2">
+        ${canMod() ? `<button id="btn-new-sup" class="btn-primary"><i class="fa-solid fa-plus"></i> Add Supplier</button>` : ''}
+        <button id="btn-exp-sup" class="btn-secondary"><i class="fa-solid fa-file-excel text-emerald-600"></i> ${i18n.t('export_excel')}</button>
+        ${canMod() ? `<label class="btn-secondary cursor-pointer"><i class="fa-solid fa-file-import text-blue-600"></i> ${i18n.t('import_excel')}<input type="file" id="inp-imp-sup" accept=".xlsx,.csv" class="hidden" /></label>` : ''}
+      </div>
+      <div class="flex flex-wrap gap-2 items-center">
+        <select id="sup-pgsize" class="input-field w-24 text-xs"><option value="25">25 / pg</option><option value="50" selected>50 / pg</option><option value="100">100 / pg</option><option value="99999">All</option></select>
+        <select id="sup-due-flt" class="input-field w-32 text-xs"><option value="">All Vendors</option><option value="DUE">Payable Due</option><option value="CLEAR">Settled</option></select>
+        <input id="sup-search" class="input-field w-44 sm:w-52 text-xs" placeholder="Search Code, Name, Phone..." />
+      </div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-50 border-b text-slate-600">
+            <tr>
+              <th class="p-3">Code / Supplier Name</th>
+              <th class="p-3">Contact &amp; Phone</th>
+              <th class="p-3">Email &amp; Address</th>
+              <th class="p-3 text-right">Total Purchased</th>
+              <th class="p-3 text-right">Payable Due (A/P)</th>
+              <th class="p-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="sup-tbody" class="divide-y"></tbody>
+        </table>
+      </div>
+      <div id="sup-pager" class="px-3.5 py-2.5 bg-slate-50 border-t"></div>
+    </div>
+  `;
+
+  const openSupplierModal = (existing = null) => {
+    const s = existing || {
+      code: `SUP-${1001 + suppliers.length}`,
+      name: '',
+      contact: '',
+      phone: '',
+      email: '',
+      address: '',
+      note: '',
+      active: true
+    };
+
+    Utils.openModal(existing ? `Edit Supplier: ${s.name}` : 'Add New Supplier', `
+      <form id="f-sup" class="space-y-3 text-xs" novalidate>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          <div><label class="font-semibold block mb-0.5">Supplier Code</label><input id="sup-code" class="input-field font-mono uppercase" value="${s.code || ''}" /></div>
+          <div class="md:col-span-2"><label class="font-semibold block mb-0.5">Supplier / Company Name *</label><input id="sup-name" class="input-field" value="${(s.name || '').replace(/"/g, '&quot;')}" required /></div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          <div><label class="font-semibold block mb-0.5">Contact Person</label><input id="sup-contact" class="input-field" value="${(s.contact || '').replace(/"/g, '&quot;')}" /></div>
+          <div><label class="font-semibold block mb-0.5">Phone</label><input id="sup-phone" class="input-field" value="${(s.phone || '').replace(/"/g, '&quot;')}" /></div>
+          <div><label class="font-semibold block mb-0.5">Email</label><input id="sup-email" type="email" class="input-field" value="${(s.email || '').replace(/"/g, '&quot;')}" /></div>
+        </div>
+        <div><label class="font-semibold block mb-0.5">Address</label><textarea id="sup-addr" rows="2" class="input-field">${s.address || ''}</textarea></div>
+        <div><label class="font-semibold block mb-0.5">Bank Info / Remarks</label><textarea id="sup-note" rows="2" class="input-field" placeholder="Bank account, payment terms, notes...">${s.note || ''}</textarea></div>
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
+          <button type="submit" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> Save Supplier</button>
+        </div>
+      </form>`, 'md');
+
+    document.getElementById('f-sup').onsubmit = async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('sup-name').value.trim();
+      if (!name) return Utils.toast('Supplier name is required', 'error');
+      const code = document.getElementById('sup-code').value.trim().toUpperCase() || `SUP-${1001 + suppliers.length}`;
+
+      await DB.save('suppliers', {
+        ...s,
+        code,
+        name,
+        contact: document.getElementById('sup-contact').value.trim(),
+        phone: document.getElementById('sup-phone').value.trim(),
+        email: document.getElementById('sup-email').value.trim(),
+        address: document.getElementById('sup-addr').value.trim(),
+        note: document.getElementById('sup-note').value.trim()
+      });
+      await Audit.log(existing ? 'SUPPLIER_UPDATED' : 'SUPPLIER_CREATED', 'purchases', `${code} - ${name}`);
+      Utils.closeModal();
+      Utils.toast(`Supplier "${name}" saved!`);
+      renderSuppliers(container);
+    };
+  };
+
+  const openSupplierInspector = (supId) => {
+    const s = suppliers.find(x => x.id === supId);
+    if (!s) return;
+    const st = getSupplierStats(s);
+    const relPays = allPayments.filter(p => p.direction === 'OUT' && p.partyName === s.name);
+
+    Utils.openModal(`360° Supplier Profile — ${s.name}`, `
+      <div class="space-y-4 text-xs">
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+          <div class="p-3 rounded-xl border bg-slate-50">
+            <div class="text-[10px] font-bold uppercase text-slate-500">Vendor Code</div>
+            <div class="font-mono font-bold text-sm mt-0.5">${s.code || '-'}</div>
+            <div class="text-[11px] text-slate-500">${s.phone || 'No phone'}</div>
+          </div>
+          <div class="p-3 rounded-xl border bg-blue-50 border-blue-200">
+            <div class="text-[10px] font-bold uppercase text-slate-500">Total Purchased</div>
+            <div class="font-extrabold text-sm text-blue-700 mt-0.5">${Utils.formatMoney(st.totalPurchased)}</div>
+            <div class="text-[11px] text-slate-500">${st.poCount} Purchase Order(s)</div>
+          </div>
+          <div class="p-3 rounded-xl border bg-emerald-50 border-emerald-200">
+            <div class="text-[10px] font-bold uppercase text-slate-500">Total Paid</div>
+            <div class="font-extrabold text-sm text-emerald-700 mt-0.5">${Utils.formatMoney(st.totalPaid)}</div>
+            <div class="text-[11px] text-slate-500">${relPays.length} payment(s)</div>
+          </div>
+          <div class="p-3 rounded-xl border ${st.totalDue > 0 ? 'bg-rose-50 border-rose-200' : 'bg-slate-50'}">
+            <div class="text-[10px] font-bold uppercase text-slate-500">Payable Due (A/P)</div>
+            <div class="font-extrabold text-sm ${st.totalDue > 0 ? 'text-rose-600' : 'text-slate-700'} mt-0.5">${Utils.formatMoney(st.totalDue)}</div>
+            <div class="text-[11px] text-slate-500">${st.totalDue > 0 ? 'Outstanding balance' : 'All settled ✓'}</div>
+          </div>
+        </div>
+
+        ${s.address || s.note ? `
+          <div class="p-3 rounded-xl bg-slate-50 border space-y-1">
+            ${s.address ? `<div><strong>Address:</strong> ${Utils.nl2br(s.address)}</div>` : ''}
+            ${s.note ? `<div><strong>Notes / Bank Info:</strong> ${Utils.nl2br(s.note)}</div>` : ''}
+          </div>` : ''}
+
+        <div class="border rounded-xl overflow-x-auto max-h-56">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-slate-50 border-b text-slate-600">
+              <tr><th class="p-2">PO No</th><th class="p-2">Date</th><th class="p-2 text-right">Total</th><th class="p-2 text-right">Paid</th><th class="p-2 text-right">Due</th><th class="p-2">Status</th></tr>
+            </thead>
+            <tbody class="divide-y">
+              ${!st.pos.length
+                ? `<tr><td colspan="6" class="p-4 text-center text-slate-400">No purchase orders from this supplier yet.</td></tr>`
+                : st.pos.slice().reverse().map(po => `
+                    <tr>
+                      <td class="p-2 font-mono font-bold">${po.poNo}</td>
+                      <td class="p-2">${po.date}</td>
+                      <td class="p-2 text-right font-bold">${Utils.formatMoney(po.grandTotal)}</td>
+                      <td class="p-2 text-right text-emerald-700">${Utils.formatMoney(po.paidAmount || 0)}</td>
+                      <td class="p-2 text-right font-bold ${Number(po.dueAmount) > 0 ? 'text-rose-600' : 'text-slate-400'}">${Utils.formatMoney(po.dueAmount || 0)}</td>
+                      <td class="p-2"><span class="badge ${Number(po.dueAmount) > 0 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}">${po.paymentStatus || 'Paid'}</span></td>
+                    </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          ${st.totalDue > 0 ? `<button id="insp-sup-pay" class="btn-primary text-xs bg-emerald-600"><i class="fa-solid fa-money-bill-wave"></i> Settle A/P Due (${Utils.formatMoney(st.totalDue)})</button>` : ''}
+          ${canMod() ? `<button id="insp-sup-ed" class="btn-primary text-xs"><i class="fa-solid fa-pen"></i> Edit Supplier</button>` : ''}
+          <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary text-xs">Close</button>
+        </div>
+      </div>`, 'lg');
+
+    if (canMod()) {
+      document.getElementById('insp-sup-ed').onclick = () => { Utils.closeModal(); openSupplierModal(s); };
+    }
+    const payBtn = document.getElementById('insp-sup-pay');
+    if (payBtn) {
+      payBtn.onclick = () => {
+        Utils.openModal(`Pay Supplier — ${s.name}`, `
+          <form id="f-sup-bulkpay" class="space-y-3 text-xs" novalidate>
+            <div class="p-3 bg-rose-50 border border-rose-200 rounded-xl">Total A/P Due: <strong class="text-rose-700">${Utils.formatMoney(st.totalDue)}</strong></div>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label class="font-semibold">Payment Date</label><input id="sbp-d" type="date" class="input-field" value="${Utils.today()}"></div>
+              <div><label class="font-semibold">Amount</label><input id="sbp-a" type="number" min="1" max="${st.totalDue}" step="any" class="input-field" value="${st.totalDue}"></div>
+            </div>
+            <div><label class="font-semibold">Payment Method</label><select id="sbp-m" class="input-field">${payMethods.filter(m => m.active !== false && m.type !== 'Credit').map(m => `<option>${m.name}</option>`).join('')}</select></div>
+            <div><label class="font-semibold">Remark</label><input id="sbp-n" class="input-field" placeholder="Supplier payment reference..." /></div>
+            <div class="flex justify-end gap-2 pt-2 border-t"><button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button><button type="submit" class="btn-primary">Confirm Payment</button></div>
+          </form>`, 'md');
+
+        document.getElementById('f-sup-bulkpay').onsubmit = async (e) => {
+          e.preventDefault();
+          let rem = Math.min(st.totalDue, Math.max(0, Number(document.getElementById('sbp-a').value) || 0));
+          if (rem <= 0) return Utils.toast('Enter valid amount', 'error');
+          const payDate = document.getElementById('sbp-d').value || Utils.today();
+          const payMeth = document.getElementById('sbp-m').value;
+          const payNote = document.getElementById('sbp-n').value.trim();
+
+          const unpaidPos = st.pos.filter(p => Number(p.dueAmount || 0) > 0).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+          for (const po of unpaidPos) {
+            if (rem <= 0) break;
+            const alloc = Math.min(Number(po.dueAmount), rem);
+            po.paidAmount = Number(po.paidAmount || 0) + alloc;
+            po.dueAmount = Math.max(0, Number(po.grandTotal) - po.paidAmount);
+            po.paymentStatus = po.dueAmount <= 0 ? 'Paid' : 'Partial';
+            await DB.save('purchases', po);
+            await DB.save('payments', { date: payDate, refNo: po.poNo, partyName: s.name, direction: 'OUT', method: payMeth, amount: alloc, note: payNote });
+            rem -= alloc;
+          }
+          Utils.closeModal();
+          Utils.toast('Supplier payment recorded!');
+          renderSuppliers(container);
+        };
+      };
+    }
+  };
+
+  const renderSupRow = (s) => {
+    const st = getSupplierStats(s);
+    return `
+      <tr class="clickable-row" data-insp-sup="${s.id}">
+        <td class="p-3">
+          <div class="font-bold text-slate-800">${s.name}</div>
+          <div class="font-mono text-[10px] text-slate-400">${s.code || '-'} • ${st.poCount} PO(s)</div>
+        </td>
+        <td class="p-3">
+          <div class="font-semibold text-slate-700">${s.contact || '-'}</div>
+          <div class="text-[11px] text-slate-500">${s.phone || '-'}</div>
+        </td>
+        <td class="p-3">
+          <div class="text-slate-600">${s.email || '-'}</div>
+          <div class="text-[11px] text-slate-400 max-w-[220px] truncate">${s.address || '-'}</div>
+        </td>
+        <td class="p-3 text-right font-bold text-blue-700" data-sort="${st.totalPurchased}">${Utils.formatMoney(st.totalPurchased)}</td>
+        <td class="p-3 text-right font-bold ${st.totalDue > 0 ? 'text-rose-600' : 'text-emerald-600'}" data-sort="${st.totalDue}">${Utils.formatMoney(st.totalDue)}</td>
+        <td class="p-3 text-right whitespace-nowrap space-x-1">
+          ${canMod() ? `<button data-ed-sup="${s.id}" class="text-blue-600 font-semibold px-1">Edit</button><button data-dl-sup="${s.id}" class="text-rose-600 px-1">Delete</button>` : ''}
+        </td>
+      </tr>`;
+  };
+
+  const drawTable = () => {
+    const q = document.getElementById('sup-search').value.trim().toLowerCase();
+    const df = document.getElementById('sup-due-flt').value;
+    const list = suppliers.filter(s => {
+      const st = getSupplierStats(s);
+      if (df === 'DUE' && st.totalDue <= 0) return false;
+      if (df === 'CLEAR' && st.totalDue > 0) return false;
+      return !q || `${s.code || ''} ${s.name || ''} ${s.contact || ''} ${s.phone || ''} ${s.email || ''}`.toLowerCase().includes(q);
+    });
+
+    const tbody = document.getElementById('sup-tbody');
+    const pager = document.getElementById('sup-pager');
+    const res = Utils.paginateTable({
+      rows: list, page: curPage, pageSize, tbodyEl: tbody, pagerEl: pager, renderRow: renderSupRow,
+      emptyHtml: `<tr><td colspan="6" class="p-8 text-center text-slate-400">No suppliers found.</td></tr>`,
+      onPageChange: (nextPg) => { curPage = nextPg; drawTable(); }
+    });
+    curPage = res.page;
+
+    tbody.querySelectorAll('[data-insp-sup]').forEach(tr => tr.onclick = (e) => {
+      if (!e.target.closest('button')) openSupplierInspector(tr.dataset.inspSup);
+    });
+    tbody.querySelectorAll('[data-ed-sup]').forEach(b => b.onclick = () => openSupplierModal(suppliers.find(x => x.id === b.dataset.edSup)));
+    tbody.querySelectorAll('[data-dl-sup]').forEach(b => b.onclick = async () => {
+      const s = suppliers.find(x => x.id === b.dataset.dlSup);
+      if (!s || !confirm(`Delete supplier "${s.name}"?`)) return;
+      await DB.remove('suppliers', s.id);
+      await Audit.log('SUPPLIER_DELETED', 'purchases', `${s.code || ''} - ${s.name}`);
+      Utils.toast('Supplier deleted!');
+      renderSuppliers(container);
+    });
+    Utils.enableTableSort?.(container);
+  };
+
+  document.getElementById('sup-search').oninput = Utils.debounce(() => { curPage = 1; drawTable(); }, 220);
+  document.getElementById('sup-due-flt').onchange = () => { curPage = 1; drawTable(); };
+  document.getElementById('sup-pgsize').onchange = (e) => { pageSize = Number(e.target.value) || 50; curPage = 1; drawTable(); };
+  if (canMod()) {
+    document.getElementById('btn-new-sup').onclick = () => openSupplierModal();
+    document.getElementById('inp-imp-sup').onchange = (e) => ExcelTool.importFile(e.target.files[0], async (rows) => {
+      for (const r of rows) {
+        const name = String(r.Name || r.Supplier || '').trim();
+        if (!name) continue;
+        const code = String(r.Code || '').trim().toUpperCase();
+        const existing = suppliers.find(x => (code && String(x.code || '').toUpperCase() === code) || String(x.name || '').toLowerCase() === name.toLowerCase());
+        await DB.save('suppliers', {
+          ...(existing || {}),
+          code: code || existing?.code || `SUP-${1001 + suppliers.length}`,
+          name,
+          contact: String(r.Contact || existing?.contact || '').trim(),
+          phone: String(r.Phone || existing?.phone || '').trim(),
+          email: String(r.Email || existing?.email || '').trim(),
+          address: String(r.Address || existing?.address || '').trim(),
+          note: String(r.Note || existing?.note || '').trim(),
+          active: true
+        });
+      }
+      renderSuppliers(container);
+    }, { preset: 'suppliers' });
+  }
+  document.getElementById('btn-exp-sup').onclick = () => {
+    const rows = suppliers.map(s => {
+      const st = getSupplierStats(s);
+      return {
+        Code: s.code || '',
+        Name: s.name || '',
+        Contact: s.contact || '',
+        Phone: s.phone || '',
+        Email: s.email || '',
+        Address: s.address || '',
+        TotalPurchased: st.totalPurchased,
+        PayableDue: st.totalDue,
+        Note: s.note || ''
+      };
+    });
+    ExcelTool.exportJSON(rows, `Suppliers_${Utils.today()}.xlsx`, 'Suppliers');
+  };
+  drawTable();
+}
+
+export const renderSupplierList = renderSuppliers;
 // === END OF purchases.js ===
