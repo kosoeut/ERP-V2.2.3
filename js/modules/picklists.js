@@ -21,9 +21,10 @@ function runScan(onCode) {
 }
 
 export async function renderPicklists(container) {
-  const [allPicks, allSales, allWarehouses, allBins, settingsList] = await Promise.all([
+  const [allPicks, allSales, products, allWarehouses, allBins, settingsList] = await Promise.all([
     DB.getAll('picklists').catch(() => []),
     DB.getAll('sales').catch(() => []),
+    DB.getAll('products').catch(() => []),
     DB.getAll('warehouses').catch(() => []),
     DB.getAll('warehouseBins').catch(() => []),
     DB.getAll('settings').catch(() => [])
@@ -90,7 +91,7 @@ export async function renderPicklists(container) {
             ${openSOs.slice().reverse().map(s => `<option value="${s.id}">${s.invoiceNo} — ${s.customerName} (${s.date})</option>`).join('')}
           </select>
         </div>
-        <div id="pk-so-preview" class="p-3 bg-slate-50 rounded-xl border space-y-1"></div>
+        <div id="pk-so-preview" class="p-3 bg-slate-50 rounded-xl border space-y-1.5"></div>
         <div class="flex justify-end gap-2 pt-2 border-t">
           <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
           <button type="submit" class="btn-primary"><i class="fa-solid fa-plus"></i> Generate Picklist</button>
@@ -103,7 +104,20 @@ export async function renderPicklists(container) {
       if (!s) return;
       const lines = (s.items || []).map(i => {
         const rem = Math.max(0, Number(i.qty || 0) - Number(i.deliveredQty ?? i.qty ?? 0));
-        return rem > 0 ? `<div class="flex justify-between"><span>• ${i.name}</span><strong>${rem} pcs</strong></div>` : '';
+        if (rem <= 0) return '';
+        const prod = products.find(p => p.id === i.productId);
+        if (prod && prod.type === 'bom' && Array.isArray(prod.bom) && prod.bom.length) {
+          const compRows = prod.bom.map(c => {
+            const raw = products.find(x => x.id === c.productId);
+            const cQty = rem * Math.max(1, Number(c.qty || 1));
+            return `<div class="flex justify-between pl-3 text-[11px] text-purple-800"><span>↳ ${raw?.name || c.productId}</span><strong>${cQty} pcs</strong></div>`;
+          }).join('');
+          return `<div class="p-2 rounded-lg bg-purple-50 border border-purple-200 space-y-0.5">
+            <div class="flex justify-between font-bold text-purple-900"><span><i class="fa-solid fa-layer-group mr-1"></i>${i.name} (${rem} set)</span><span class="text-[10px] uppercase">Auto-Explodes to Parts</span></div>
+            ${compRows}
+          </div>`;
+        }
+        return `<div class="flex justify-between"><span>• ${i.name}</span><strong>${rem} pcs</strong></div>`;
       }).filter(Boolean).join('');
       document.getElementById('pk-so-preview').innerHTML = `<div class="font-bold text-slate-700 mb-1">Invoice: <span class="font-mono text-blue-700">${s.invoiceNo}</span> • ${s.customerName}</div>${lines}`;
     };
@@ -114,7 +128,7 @@ export async function renderPicklists(container) {
       e.preventDefault();
       try {
         const s = openSOs.find(x => x.id === document.getElementById('pk-so-sel').value);
-        const pk = await StockControl.createPicklistFromSale(s, warehouses, allBins);
+        const pk = await StockControl.createPicklistFromSale(s, warehouses, allBins, products);
         Utils.closeModal();
         Utils.toast(`Created ${pk.pickNo} for ${s.invoiceNo}!`);
         await window.ERP?.refreshWmsBadges?.();
@@ -139,12 +153,15 @@ export async function renderPicklists(container) {
 
         <div class="border rounded-xl overflow-x-auto">
           <table class="w-full text-xs text-left">
-            <thead class="bg-slate-50 border-b"><tr><th class="p-2 w-10 text-center">Done</th><th class="p-2">Product</th><th class="p-2">Warehouse</th><th class="p-2">Bin</th><th class="p-2 text-right">Pick Qty</th></tr></thead>
+            <thead class="bg-slate-50 border-b"><tr><th class="p-2 w-10 text-center">Done</th><th class="p-2">Product / Component Part</th><th class="p-2">Warehouse</th><th class="p-2">Bin</th><th class="p-2 text-right">Pick Qty</th></tr></thead>
             <tbody class="divide-y">
               ${items.map((it, idx) => `
                 <tr>
                   <td class="p-2 text-center"><input type="checkbox" data-pkc="${idx}" ${it.picked ? 'checked' : ''} /></td>
-                  <td class="p-2 font-semibold">${it.name}</td>
+                  <td class="p-2">
+                    <div class="font-semibold">${it.name}</div>
+                    ${it.fromBomName ? `<div class="text-[10px] text-purple-700 font-semibold">From BOM: ${it.fromBomName} (×${it.bomRatio || 1}/set)</div>` : ''}
+                  </td>
                   <td class="p-2">${it.warehouseName || '-'}</td>
                   <td class="p-2 font-mono font-bold text-indigo-700">${it.binCode || '-'}</td>
                   <td class="p-2 text-right font-extrabold">${it.pickQty}</td>
