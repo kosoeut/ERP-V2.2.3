@@ -39,12 +39,12 @@ function findProdByCode(products, code) {
 }
 
 function resolveCustomerTier(customer, tiers = []) {
-  if (!customer) return { id: 'ct_reg', name: 'Regular', discountPct: 0 };
+  if (!customer) return tiers[0] || { id: 'ct_reg', name: 'Regular', discountPct: 0 };
   const byId = customer.tierId && tiers.find(x => x.id === customer.tierId);
   if (byId) return byId;
   const byName = customer.priceTier && tiers.find(x => String(x.name || '').toLowerCase() === String(customer.priceTier).toLowerCase());
   if (byName) return byName;
-  return { id: 'ct_reg', name: customer.priceTier || 'Regular', discountPct: 0 };
+  return tiers[0] || { id: 'ct_reg', name: customer.priceTier || 'Regular', discountPct: 0 };
 }
 
 async function getSafeCreditSummary(customerId, excludeSaleId = null) {
@@ -83,6 +83,7 @@ function sendTelegramSaleSafe(record) {
 }
 
 const getTierUnitPrice = (prod, tierId) => {
+  if (!prod) return { price: 0, isCustom: false };
   const custom = Number(prod?.tierPrices?.[tierId]);
   return custom > 0 ? { price: custom, isCustom: true } : { price: Number(prod?.price || 0), isCustom: false };
 };
@@ -205,9 +206,9 @@ function buildBomPartsListHtml(bomProd, qty, allProducts, warehouses) {
 
 function buildBomPreviewBox(bomProd, qty, idx, prefix, allProducts, warehouses) {
   if (!bomProd || bomProd.type !== 'bom' || !(bomProd.bom || []).length) return '';
-  return `<div class="mt-1.5 p-2 rounded-lg bg-purple-50 border border-purple-200 space-y-1">
+  return `<div class="mt-1 p-1.5 rounded-lg bg-purple-50 border border-purple-200 space-y-1">
     <div class="flex justify-between items-center gap-2">
-      <span class="text-[10px] font-bold text-purple-800 uppercase"><i class="fa-solid fa-layer-group mr-1"></i>BOM Parts (${bomProd.bom.length})</span>
+      <span class="text-[10px] font-bold text-purple-800 uppercase"><i class="fa-solid fa-layer-group mr-1"></i>BOM (${bomProd.bom.length})</span>
       <button type="button" data-${prefix}-explode="${idx}" class="px-2 py-0.5 bg-purple-600 hover:bg-purple-700 text-white rounded text-[10px] font-semibold">Explode</button>
     </div>
     <div id="${prefix}-bom-parts-${idx}" class="space-y-0.5">${buildBomPartsListHtml(bomProd, qty, allProducts, warehouses)}</div>
@@ -261,8 +262,8 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
           <div class="text-[11px] text-slate-500">Paid: ${Utils.formatMoney(s.paidAmount)} | Due: ${Utils.formatMoney(s.dueAmount)}</div>
         </div>
         <div class="p-3 rounded-xl border bg-purple-50 border-purple-200">
-          <div class="text-[10px] font-bold uppercase text-slate-500">Loyalty Points</div>
-          <div class="text-sm font-extrabold text-purple-800 mt-0.5">+${Number(s.pointsEarned || 0)} pts</div>
+          <div class="text-[10px] font-bold uppercase text-slate-500">Tier &amp; Loyalty</div>
+          <div class="text-sm font-extrabold text-purple-800 mt-0.5">${s.priceTierName || 'Regular'} • +${Number(s.pointsEarned || 0)} pts</div>
           <div class="text-[11px] text-slate-500">${Number(s.pointsRedeemed || 0) > 0 ? `Used: -${s.pointsRedeemed} pts (${Utils.formatMoney(s.pointsDiscount || 0)})` : 'No pts redeemed'}</div>
         </div>
         <div class="p-3 rounded-xl border bg-slate-50">
@@ -287,7 +288,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
               const lNet = Math.max(0, (i.qty * Number(i.price)) - Number(i.discAmt || 0));
               const rem = Math.max(0, i.qty - i.deliveredQty);
               const lSt = i.deliveredQty <= 0 ? '<span class="badge bg-amber-100 text-amber-800">Reserved</span>' : rem > 0 ? '<span class="badge bg-blue-100 text-blue-700">Partial</span>' : '<span class="badge bg-emerald-100 text-emerald-700">Delivered ✓</span>';
-              return `<tr class="${rem > 0 ? 'bg-amber-50/40' : ''}"><td class="p-2 font-semibold">${i.name}</td><td class="p-2"><span class="badge bg-slate-100">${i.warehouseName || '-'}</span></td><td class="p-2 text-right font-bold">${i.qty}</td><td class="p-2 text-right font-bold text-emerald-700">${i.deliveredQty}</td><td class="p-2 text-right font-bold ${rem > 0 ? 'text-rose-600' : 'text-slate-400'}">${rem}</td><td class="p-2 text-center">${lSt}</td><td class="p-2 text-right">${Utils.formatMoney(i.price)}</td><td class="p-2 text-right font-bold">${Utils.formatMoney(lNet)}</td></tr>`;
+              return `<tr class="${rem > 0 ? 'bg-amber-50/40' : ''}"><td class="p-2 font-semibold">${i.name}${i.sku ? `<div class="text-[10px] font-mono text-slate-400">${i.sku}</div>` : ''}</td><td class="p-2"><span class="badge bg-slate-100">${i.warehouseName || '-'}</span></td><td class="p-2 text-right font-bold">${i.qty}</td><td class="p-2 text-right font-bold text-emerald-700">${i.deliveredQty}</td><td class="p-2 text-right font-bold ${rem > 0 ? 'text-rose-600' : 'text-slate-400'}">${rem}</td><td class="p-2 text-center">${lSt}</td><td class="p-2 text-right">${Utils.formatMoney(i.price)}</td><td class="p-2 text-right font-bold">${Utils.formatMoney(lNet)}</td></tr>`;
             }).join('')}
           </tbody>
         </table>
@@ -311,7 +312,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
           ${s.voucherDiscAmt > 0 ? `<div class="text-emerald-700">Voucher Disc: -${Utils.formatMoney(s.voucherDiscAmt)}</div>` : ''}
           ${s.promoDisc > 0 ? `<div class="text-purple-700">Promo Disc: -${Utils.formatMoney(s.promoDisc)}</div>` : ''}
           ${Number(s.pointsDiscount || 0) > 0 ? `<div class="text-indigo-700 font-semibold">Points Redeemed (-${s.pointsRedeemed} pts): -${Utils.formatMoney(s.pointsDiscount)}</div>` : ''}
-          <div>Tax: ${Utils.formatMoney(s.tax || 0)} | Delivery: ${Utils.formatMoney(s.deliveryFee || 0)}</div>
+          <div>Tax${s.taxInclusive ? ' (Incl.)' : ''}: ${Utils.formatMoney(s.tax || 0)} | Delivery: ${Utils.formatMoney(s.deliveryFee || 0)}</div>
           <div class="text-base font-extrabold text-blue-700 border-t pt-1">GRAND TOTAL: ${Utils.formatMoney(s.grandTotal)}</div>
           <div class="text-emerald-700">Paid: ${Utils.formatMoney(s.paidAmount || 0)}</div>
           ${Number(s.dueAmount) > 0 ? `<div class="font-extrabold text-rose-600">Due: ${Utils.formatMoney(s.dueAmount)}</div>` : ''}
@@ -488,7 +489,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
 }
 
 /* =========================================================
-1. PROFESSIONAL SALES ORDERS (DEFAULT PENDING FOR WMS OUTBOUND)
+1. PROFESSIONAL SALES ORDERS (COMPACT MODAL + PRICE TIER + BLANK KEYWORD PICKER + INCLUSIVE/EXCLUSIVE TAX)
    ========================================================= */
 export async function renderSales(container) {
   const [allSales, customers, tiers, products, allWarehouses, promos, taxTiers, payTerms, payMethods, picklists, deliveries, settingsList] = await Promise.all([
@@ -552,99 +553,192 @@ export async function renderSales(container) {
 
   const openSalesOrderModal = (existing = null, preloadedItems = null, preloadedNote = '') => {
     const defWh = BranchGuard.getDefaultWarehouseId(allWarehouses);
-    const defaultDelNow = existing ? undefined : 0;
+    const defTax = Utils.getDefaultTaxTier(taxTiers);
+    const initCust = customers.find(c => c.id === (existing?.customerId || customers[0]?.id));
+    const initTier = existing?.priceTierId
+      ? (tiers.find(t => t.id === existing.priceTierId) || resolveCustomerTier(initCust, tiers))
+      : resolveCustomerTier(initCust, tiers);
+
     const initItems = existing
       ? (existing.items || []).map(i => ({ ...i, deliverNowQty: i.deliveredQty !== undefined ? Number(i.deliveredQty) : Number(i.qty || 0) }))
-      : (preloadedItems || (products[0] ? [{ productId: products[0].id, warehouseId: defWh, qty: 1, deliverNowQty: 0, price: products[0].price, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }] : [])).map(i => ({ ...i, deliverNowQty: defaultDelNow !== undefined ? defaultDelNow : (i.deliverNowQty ?? 0) }));
+      : (preloadedItems
+          ? preloadedItems.map(i => ({ ...i, deliverNowQty: i.deliverNowQty ?? 0 }))
+          : [{ productId: '', warehouseId: defWh, qty: 1, deliverNowQty: 0, price: 0, cost: 0, discVal: 0, discType: 'amt' }]);
 
     const so = existing || {
-      date: Utils.today(), customerId: customers[0]?.id || '', taxTierId: taxTiers[1]?.id || taxTiers[0]?.id || '',
-      paymentTermId: payTerms[0]?.id || '', paymentMethod: payMethods[0]?.name || 'Cash', promoId: '',
+      date: Utils.today(),
+      customerId: customers[0]?.id || '',
+      priceTierId: initTier?.id || '',
+      taxTierId: defTax?.id || '',
+      paymentTermId: payTerms[0]?.id || '',
+      paymentMethod: payMethods[0]?.name || 'Cash',
+      promoId: '',
       voucherDiscVal: 0, voucherDiscType: 'amt', pointsRedeemed: 0,
       deliveryMethod: 'Company Delivery Van', deliveryAddress: '', deliveryFee: 0,
       paidAmount: 0, note: preloadedNote
     };
+
     const lines = JSON.parse(JSON.stringify(initItems));
-    const initSt = getFulfillmentStats(lines.map(l => ({ qty: l.qty, deliveredQty: l.deliverNowQty })));
+    const initSt = getFulfillmentStats(lines.filter(l => l.productId).map(l => ({ qty: l.qty, deliveredQty: l.deliverNowQty })));
     const initMode = existing
       ? (initSt.status === 'Delivered' ? 'FULL' : initSt.status === 'Pending' ? 'PENDING' : 'PARTIAL')
       : 'PENDING';
     let userEditedPaid = !!existing;
+    const activePickers = [];
 
-    Utils.openModal(existing ? `Edit Sales Order: ${so.invoiceNo}` : 'Create Sales Order (Routes to WMS Outbound)', `
-      <form id="f-so" class="space-y-3" novalidate>
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5">
-          <div><label class="text-[11px] font-semibold">Order Date</label><input id="so-date" type="date" class="input-field text-xs" value="${so.date}"></div>
-          <div><label class="text-[11px] font-semibold">Customer / Member</label><select id="so-cust" class="input-field text-xs">${customers.map(c => {
-            const t = resolveCustomerTier(c, tiers);
-            const mPts = Number(c.pointsBalance || 0);
-            return `<option value="${c.id}" data-tier="${t.id}" data-disc="${t.discountPct || 0}" data-addr="${(c.address || '').replace(/"/g, '&quot;')}" ${c.id === so.customerId ? 'selected' : ''}>${c.name} [${t.name}]${c.isMember !== false ? ` • ${mPts} pts` : ''}</option>`;
-          }).join('')}</select></div>
-          <div><label class="text-[11px] font-semibold">Tax Tier</label><select id="so-tax" class="input-field text-xs">${taxTiers.map(t => `<option value="${t.id}" data-rate="${t.rate}" ${t.id === so.taxTierId ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>
-          <div><label class="text-[11px] font-semibold">Payment Term</label><select id="so-term" class="input-field text-xs">${payTerms.map(t => `<option value="${t.id}" data-days="${t.days}" ${t.id === so.paymentTermId ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>
+    Utils.openModal(existing ? `Edit Sales Order: ${so.invoiceNo}` : 'Create Sales Order', `
+      <form id="f-so" class="space-y-2.5" novalidate>
+        <!-- Compact 5-Col Order Header (Includes Price Tier) -->
+        <div class="grid grid-cols-2 md:grid-cols-5 gap-2">
+          <div><label class="text-[11px] font-semibold text-slate-600">Order Date</label><input id="so-date" type="date" class="input-field text-xs py-1.5" value="${so.date}"></div>
+          <div>
+            <label class="text-[11px] font-semibold text-slate-600">Customer / Member</label>
+            <select id="so-cust" class="input-field text-xs py-1.5">${customers.map(c => {
+              const t = resolveCustomerTier(c, tiers);
+              const mPts = Number(c.pointsBalance || 0);
+              return `<option value="${c.id}" data-tier="${t.id}" data-addr="${(c.address || '').replace(/"/g, '&quot;')}" ${c.id === so.customerId ? 'selected' : ''}>${c.name}${c.isMember !== false ? ` • ${mPts}p` : ''}</option>`;
+            }).join('')}</select>
+          </div>
+          <div>
+            <label class="text-[11px] font-semibold text-blue-700">Price Tier</label>
+            <select id="so-tier" class="input-field text-xs py-1.5 font-semibold text-blue-800 border-blue-200">
+              ${tiers.length
+                ? tiers.map(t => `<option value="${t.id}" data-disc="${t.discountPct || 0}" ${t.id === (so.priceTierId || initTier?.id) ? 'selected' : ''}>${t.name}${Number(t.discountPct) > 0 ? ` (-${t.discountPct}%)` : ''}</option>`).join('')
+                : `<option value="" data-disc="0">Regular (0%)</option>`}
+            </select>
+          </div>
+          <div>
+            <label class="text-[11px] font-semibold text-slate-600">Tax Tier</label>
+            <select id="so-tax" class="input-field text-xs py-1.5">${taxTiers.map(t => `<option value="${t.id}" ${t.id === so.taxTierId ? 'selected' : ''}>${t.name}${t.inclusive ? ' (Incl.)' : ''}</option>`).join('')}</select>
+          </div>
+          <div>
+            <label class="text-[11px] font-semibold text-slate-600">Payment Term</label>
+            <select id="so-term" class="input-field text-xs py-1.5">${payTerms.map(t => `<option value="${t.id}" data-days="${t.days}" ${t.id === so.paymentTermId ? 'selected' : ''}>${t.name}</option>`).join('')}</select>
+          </div>
         </div>
-        <div id="so-credit-banner" class="hidden p-2 rounded-lg text-xs font-semibold border"></div>
-        <div class="flex flex-wrap justify-between items-center gap-2 pt-2 border-t">
+
+        <div id="so-credit-banner" class="hidden px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border"></div>
+
+        <!-- Single Compact Unified Bar (Line Items + Fulfillment Mode + Live WMS Status) -->
+        <div class="px-2.5 py-1.5 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="text-xs font-bold text-slate-700"><i class="fa-solid fa-boxes-stacked mr-1 text-blue-600"></i> Line Items</span>
-            <select id="so-fulfill-mode" class="input-field text-xs py-1 font-semibold text-blue-700" style="width:auto;">
+            <span class="text-xs font-bold text-slate-800"><i class="fa-solid fa-boxes-stacked mr-1 text-blue-600"></i>Line Items</span>
+            <select id="so-fulfill-mode" class="input-field text-[11px] py-1 px-2 font-semibold text-blue-800 bg-white border-indigo-200" style="width:auto;">
               <option value="PENDING" ${initMode === 'PENDING' ? 'selected' : ''}>Reserve → WMS Outbound (Default)</option>
-              <option value="PARTIAL" ${initMode === 'PARTIAL' ? 'selected' : ''}>Partial Delivery Now (Per-Item)</option>
+              <option value="PARTIAL" ${initMode === 'PARTIAL' ? 'selected' : ''}>Partial Delivery Now</option>
               <option value="FULL" ${initMode === 'FULL' ? 'selected' : ''}>Deliver All Now</option>
             </select>
           </div>
-          <div class="flex gap-1.5">
-            <button type="button" id="so-scan-add" class="btn-secondary text-xs py-1 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode"></i> Scan</button>
-            <button type="button" id="so-add-ln" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
+          <div id="so-del-preview" class="text-[11px] font-semibold text-indigo-800 flex items-center gap-1.5"></div>
+        </div>
+
+        <div id="so-stock-alert" class="hidden p-2 rounded-lg bg-rose-50 border border-rose-300 text-rose-700 text-xs font-semibold"></div>
+
+        <!-- Line Items Table + Bottom Scan / Add Item Footer -->
+        <div class="border rounded-xl overflow-hidden bg-white">
+          <div class="overflow-x-auto max-h-64">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-50 border-b text-slate-600 sticky top-0 z-10">
+                <tr>
+                  <th class="p-2 min-w-[210px]">Product (Type Keywords)</th>
+                  <th class="p-2 min-w-[130px]">Pickup WH</th>
+                  <th class="p-2 text-center w-20">Qty</th>
+                  <th class="p-2 text-center text-blue-700 w-24">Del Now</th>
+                  <th class="p-2 text-right w-28">Unit Price</th>
+                  <th class="p-2 w-32">Line Disc</th>
+                  <th class="p-2 text-right w-24">Net</th>
+                  <th class="p-2 w-8"></th>
+                </tr>
+              </thead>
+              <tbody id="so-lines-body" class="divide-y"></tbody>
+            </table>
+          </div>
+          <div class="px-2.5 py-2 bg-slate-50 border-t flex flex-wrap justify-between items-center gap-2">
+            <span class="text-[11px] text-slate-400">Type SKU, Name, Barcode or Category to shortlist</span>
+            <div class="flex gap-1.5">
+              <button type="button" id="so-scan-add" class="btn-secondary text-xs py-1 px-2.5 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-qrcode"></i> Scan</button>
+              <button type="button" id="so-add-ln" class="btn-primary text-xs py-1 px-3"><i class="fa-solid fa-plus"></i> Add Item</button>
+            </div>
           </div>
         </div>
-        <div id="so-stock-alert" class="hidden p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-700 text-xs font-semibold"></div>
-        <div class="border rounded-xl overflow-x-auto max-h-72">
-          <table class="w-full text-xs text-left">
-            <thead class="bg-slate-50 border-b text-slate-600"><tr><th class="p-2">Product</th><th class="p-2">Pickup WH</th><th class="p-2 text-center">Order Qty</th><th class="p-2 text-center text-blue-700">Deliver Now</th><th class="p-2 text-right">Unit Price</th><th class="p-2">Line Discount</th><th class="p-2 text-right">Net Total</th><th class="p-2 w-8"></th></tr></thead>
-            <tbody id="so-lines-body" class="divide-y"></tbody>
-          </table>
-        </div>
-        <div id="so-del-preview" class="text-xs font-semibold px-3 py-2 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 flex flex-wrap justify-between items-center gap-2"></div>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-slate-50 rounded-xl border">
-          <div class="space-y-2">
-            <div><label class="text-[11px] font-semibold">Delivery Option</label><select id="so-del-meth" class="input-field text-xs"><option value="Company Delivery Van" ${so.deliveryMethod === 'Company Delivery Van' ? 'selected' : ''}>Company Delivery Van</option><option value="Self-Pickup" ${so.deliveryMethod === 'Self-Pickup' ? 'selected' : ''}>Self-Pickup</option><option value="Cross-Location Pickup" ${so.deliveryMethod === 'Cross-Location Pickup' ? 'selected' : ''}>Cross-Location Pickup</option><option value="Courier / Express" ${so.deliveryMethod === 'Courier / Express' ? 'selected' : ''}>Courier / Express</option></select></div>
-            <div><label class="text-[11px] font-semibold">Delivery Fee</label><input id="so-del-fee" type="number" min="0" step="any" class="input-field text-xs" value="${so.deliveryFee || 0}"></div>
-          </div>
-          <div class="md:col-span-2"><label class="text-[11px] font-semibold">Delivery Address</label><textarea id="so-del-addr" rows="3" class="input-field text-xs">${so.deliveryAddress || ''}</textarea></div>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start pt-1">
-          <div class="space-y-2.5">
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div><label class="text-[11px] font-semibold block mb-1">Voucher Discount</label><div class="disc-combo"><input id="so-vdisc-val" type="number" min="0" step="any" class="input-field text-xs" value="${so.voucherDiscVal || 0}"><select id="so-vdisc-type" class="input-field text-xs"><option value="amt" ${so.voucherDiscType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${so.voucherDiscType === 'pct' ? 'selected' : ''}>%</option></select></div></div>
-              <div><label class="text-[11px] font-semibold block mb-1">Promo Campaign</label><select id="so-promo" class="input-field text-xs"><option value="">-- None --</option>${activePromos.map(pr => {
-                const boost = (Number(pr.pointsMultiplier || 1) > 1 ? ` • ${pr.pointsMultiplier}x Pts` : '') + (Number(pr.bonusPoints || 0) > 0 ? ` • +${pr.bonusPoints} Pts` : '');
-                return `<option value="${pr.id}" ${pr.id === so.promoId ? 'selected' : ''}>${pr.code} (${pr.name}${boost})</option>`;
-              }).join('')}</select></div>
+
+        <!-- Compact Delivery & Bottom Summary Grid -->
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-start">
+          <div class="md:col-span-7 space-y-2">
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 p-2.5 bg-slate-50 rounded-xl border">
+              <div>
+                <label class="text-[10px] font-semibold text-slate-600">Delivery Option</label>
+                <select id="so-del-meth" class="input-field text-xs py-1"><option value="Company Delivery Van" ${so.deliveryMethod === 'Company Delivery Van' ? 'selected' : ''}>Company Delivery Van</option><option value="Self-Pickup" ${so.deliveryMethod === 'Self-Pickup' ? 'selected' : ''}>Self-Pickup</option><option value="Cross-Location Pickup" ${so.deliveryMethod === 'Cross-Location Pickup' ? 'selected' : ''}>Cross-Location Pickup</option><option value="Courier / Express" ${so.deliveryMethod === 'Courier / Express' ? 'selected' : ''}>Courier / Express</option></select>
+              </div>
+              <div>
+                <label class="text-[10px] font-semibold text-slate-600">Delivery Fee</label>
+                <input id="so-del-fee" type="number" min="0" step="any" class="input-field text-xs py-1" value="${so.deliveryFee || 0}">
+              </div>
+              <div class="col-span-2 sm:col-span-1">
+                <label class="text-[10px] font-semibold text-slate-600">Delivery Address</label>
+                <input id="so-del-addr" class="input-field text-xs py-1" value="${(so.deliveryAddress || '').replace(/"/g, '&quot;')}" placeholder="Address...">
+              </div>
             </div>
 
-            <div id="so-loyalty-box" class="${loyaltyCfg.enabled ? '' : 'hidden'} p-2.5 rounded-xl bg-purple-50/70 border border-purple-200 space-y-2 text-xs">
-              <div class="flex justify-between items-center">
-                <span class="font-bold text-purple-900"><i class="fa-solid fa-crown text-amber-500 mr-1"></i>Member Points Redemption</span>
-                <span id="so-mbr-bal-lbl" class="font-bold text-indigo-700">0 pts</span>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label class="text-[10px] font-semibold text-slate-600 block">Voucher Disc</label>
+                <div class="disc-combo"><input id="so-vdisc-val" type="number" min="0" step="any" class="input-field text-xs py-1" value="${so.voucherDiscVal || 0}"><select id="so-vdisc-type" class="input-field text-xs py-1"><option value="amt" ${so.voucherDiscType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${so.voucherDiscType === 'pct' ? 'selected' : ''}>%</option></select></div>
               </div>
-              <div class="flex gap-1.5 items-center">
-                <input id="so-redeem-pts" type="number" min="0" step="1" class="input-field text-xs py-1 flex-1" value="${so.pointsRedeemed || 0}" placeholder="Points to use" />
-                <button type="button" id="so-redeem-max-btn" class="btn-secondary text-[11px] py-1 px-2 text-purple-700 border-purple-300 shrink-0">Use Max</button>
+              <div>
+                <label class="text-[10px] font-semibold text-slate-600 block">Promo</label>
+                <select id="so-promo" class="input-field text-xs py-1"><option value="">-- None --</option>${activePromos.map(pr => {
+                  const boost = (Number(pr.pointsMultiplier || 1) > 1 ? ` • ${pr.pointsMultiplier}x` : '') + (Number(pr.bonusPoints || 0) > 0 ? ` • +${pr.bonusPoints}p` : '');
+                  return `<option value="${pr.id}" ${pr.id === so.promoId ? 'selected' : ''}>${pr.code}${boost}</option>`;
+                }).join('')}</select>
               </div>
-              <div id="so-earn-preview" class="text-[11px] text-purple-800 font-semibold"></div>
+              <div>
+                <label class="text-[10px] font-semibold text-slate-600 block">Payment Method</label>
+                <select id="so-pm" class="input-field text-xs py-1">${payMethods.filter(m => m.active !== false).map(m => `<option value="${m.name}" ${m.name === so.paymentMethod ? 'selected' : ''}>${m.name}</option>`).join('')}</select>
+              </div>
+              <div>
+                <label class="text-[10px] font-semibold text-slate-600 block">Paid Now</label>
+                <input id="so-paid" type="number" min="0" step="any" class="input-field text-xs py-1 font-bold" value="${so.paidAmount || 0}">
+              </div>
             </div>
 
-            <div class="grid grid-cols-2 gap-2.5">
-              <div><label class="text-[11px] font-semibold">Payment Method</label><select id="so-pm" class="input-field text-xs">${payMethods.filter(m => m.active !== false).map(m => `<option value="${m.name}" ${m.name === so.paymentMethod ? 'selected' : ''}>${m.name}</option>`).join('')}</select></div>
-              <div><label class="text-[11px] font-semibold">Paid Now</label><input id="so-paid" type="number" min="0" step="any" class="input-field text-xs" value="${so.paidAmount || 0}"></div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 items-start">
+              <div id="so-loyalty-box" class="${loyaltyCfg.enabled ? '' : 'hidden'} p-2 rounded-xl bg-purple-50/70 border border-purple-200 space-y-1 text-[11px]">
+                <div class="flex justify-between items-center">
+                  <span class="font-bold text-purple-900"><i class="fa-solid fa-crown text-amber-500 mr-1"></i>Points</span>
+                  <span id="so-mbr-bal-lbl" class="font-bold text-indigo-700">0 pts</span>
+                </div>
+                <div class="flex gap-1 items-center">
+                  <input id="so-redeem-pts" type="number" min="0" step="1" class="input-field text-xs py-0.5 flex-1" value="${so.pointsRedeemed || 0}" placeholder="Redeem pts" />
+                  <button type="button" id="so-redeem-max-btn" class="btn-secondary text-[10px] py-0.5 px-2 text-purple-700 border-purple-300 shrink-0">Max</button>
+                </div>
+                <div id="so-earn-preview" class="text-[10px] text-purple-800 font-semibold"></div>
+              </div>
+              <div class="${loyaltyCfg.enabled ? '' : 'sm:col-span-2'}">
+                <label class="text-[10px] font-semibold text-slate-600">Remarks</label>
+                <input id="so-note" class="input-field text-xs py-1.5" value="${(so.note || '').replace(/"/g, '&quot;')}" placeholder="Order notes..." />
+              </div>
             </div>
-            <div><label class="text-[11px] font-semibold">Order Remarks</label><textarea id="so-note" rows="2" class="input-field text-xs">${so.note || ''}</textarea></div>
           </div>
-          <div id="so-summary" class="p-3.5 bg-blue-50/70 rounded-xl border border-blue-200 text-right text-xs space-y-1"></div>
+
+          <div id="so-summary" class="md:col-span-5 p-3 bg-blue-50/70 rounded-xl border border-blue-200 text-right text-xs space-y-1"></div>
         </div>
-        <div class="flex justify-end gap-2 pt-2 border-t"><button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button><button type="submit" id="btn-so-submit" class="btn-primary"><i class="fa-solid fa-check"></i> Save Sales Order</button></div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
+          <button type="submit" id="btn-so-submit" class="btn-primary"><i class="fa-solid fa-check"></i> Save Sales Order</button>
+        </div>
       </form>`, 'xl');
+
+    const getSelectedTierObj = () => {
+      const tid = document.getElementById('so-tier')?.value;
+      return tiers.find(t => t.id === tid) || { id: tid || '', name: 'Regular', discountPct: 0 };
+    };
+
+    const getSelectedTaxObj = () => {
+      const id = document.getElementById('so-tax')?.value;
+      return taxTiers.find(t => t.id === id) || null;
+    };
 
     const getEffectiveCustomer = () => {
       const custId = document.getElementById('so-cust').value;
@@ -665,14 +759,15 @@ export async function renderSales(container) {
         const info = await getSafeCreditSummary(custId, existing?.id || null);
         if (!info.hasLimit) { box.classList.add('hidden'); return; }
         const cls = info.available <= 0 ? 'bg-rose-50 border-rose-300 text-rose-700' : 'bg-amber-50 border-amber-200 text-amber-800';
-        box.className = `p-2 rounded-lg text-xs font-semibold border flex justify-between ${cls}`;
-        box.innerHTML = `<span><i class="fa-solid fa-shield-halved mr-1"></i>Credit Limit: ${Utils.formatMoney(info.creditLimit)} | Current A/R: ${Utils.formatMoney(info.currentDue)}</span><span>Available Credit: ${Utils.formatMoney(info.available)}</span>`;
+        box.className = `px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex justify-between ${cls}`;
+        box.innerHTML = `<span><i class="fa-solid fa-shield-halved mr-1"></i>Credit Limit: ${Utils.formatMoney(info.creditLimit)} | A/R: ${Utils.formatMoney(info.currentDue)}</span><span>Available: ${Utils.formatMoney(info.available)}</span>`;
       } catch (_) {
         box.classList.add('hidden');
       }
     };
 
     const getAvail = (prodId, whId) => {
+      if (!prodId) return 0;
       const prod = products.find(p => p.id === prodId);
       const st = StockControl.getAvailableForSale(prod, whId, allSales, existing?.id || null);
       let avail = st.onHand;
@@ -683,8 +778,9 @@ export async function renderSales(container) {
     let lastMaxRedeemable = 0;
 
     const updateTotalsOnly = () => {
-      const tierPct = Number(document.getElementById('so-cust').selectedOptions[0]?.dataset.disc || 0);
-      const taxRate = Number(document.getElementById('so-tax').selectedOptions[0]?.dataset.rate || 0);
+      const selTier = getSelectedTierObj();
+      const tierPct = Number(selTier?.discountPct || 0);
+      const taxObj = getSelectedTaxObj();
       const promo = activePromos.find(p => p.id === document.getElementById('so-promo').value);
       const deliveryFee = Number(document.getElementById('so-del-fee').value || 0);
       const vDiscVal = Number(document.getElementById('so-vdisc-val').value || 0);
@@ -694,27 +790,29 @@ export async function renderSales(container) {
       const stockErrors = [], whUsage = {};
 
       lines.forEach((l, idx) => {
-        const prod = products.find(p => p.id === l.productId);
+        const prod = l.productId ? products.find(p => p.id === l.productId) : null;
         l.cost = Number(prod?.cost || 0);
-        const qty = Math.max(0, Number(l.qty) || 0);
-        const delNow = Math.min(qty, Math.max(0, Number(l.deliverNowQty) || 0));
-        l.deliverNowQty = delNow; totalOrdQty += qty; totalDelNow += delNow;
+        const qty = prod ? Math.max(0, Number(l.qty) || 0) : 0;
+        const delNow = prod ? Math.min(qty, Math.max(0, Number(l.deliverNowQty) || 0)) : 0;
+        if (prod) l.deliverNowQty = delNow;
+        totalOrdQty += qty; totalDelNow += delNow;
         const gross = qty * (Number(l.price) || 0);
         l.discAmt = Utils.calcDiscount(gross, l.discVal, l.discType);
         const net = Math.max(0, gross - l.discAmt);
         subtotal += net; totalLineDisc += l.discAmt; estCost += qty * l.cost;
-        if (!l.isCustomTierPrice) tierDisc += net * (tierPct / 100);
+        if (prod && !l.isCustomTierPrice) tierDisc += net * (tierPct / 100);
+
         const cell = document.getElementById(`so-lt-${idx}`);
         if (cell) cell.textContent = Utils.formatMoney(net);
         const remHint = document.getElementById(`so-rem-${idx}`), rem = Math.max(0, qty - delNow);
         if (remHint) {
-          remHint.textContent = delNow === 0 ? `WMS Out (${qty})` : rem > 0 ? `Left: ${rem}` : 'Full ✓';
-          remHint.className = `text-[10px] font-bold mt-0.5 text-center ${rem > 0 ? 'text-amber-700' : 'text-emerald-600'}`;
+          remHint.textContent = !prod ? '' : delNow === 0 ? `WMS (${qty})` : rem > 0 ? `Left: ${rem}` : 'Full ✓';
+          remHint.className = `text-[9px] font-bold text-center ${rem > 0 ? 'text-amber-700' : 'text-emerald-600'}`;
         }
         const bomBox = document.getElementById(`so-bom-parts-${idx}`);
         if (bomBox && prod?.type === 'bom') bomBox.innerHTML = buildBomPartsListHtml(prod, qty, products, warehouses);
         const rowEl = document.getElementById(`so-tr-${idx}`);
-        if (delNow > 0) {
+        if (prod && delNow > 0) {
           const avail = getAvail(l.productId, l.warehouseId), key = `${l.productId}__${l.warehouseId}`;
           whUsage[key] = (whUsage[key] || 0) + delNow;
           const isShort = whUsage[key] > avail;
@@ -724,8 +822,13 @@ export async function renderSales(container) {
       });
 
       const remTotal = Math.max(0, totalOrdQty - totalDelNow);
-      const label = totalDelNow <= 0 ? 'Reserved → Sent to WMS Outbound Queue' : remTotal > 0 ? `Partial Delivery (${totalDelNow}/${totalOrdQty} now • ${remTotal} in WMS)` : `Full Delivery (${totalDelNow} pcs delivered now)`;
-      document.getElementById('so-del-preview').innerHTML = `<span><i class="fa-solid fa-truck-fast mr-1.5"></i>${label}</span>${totalDelNow > 0 ? `<span class="badge bg-blue-600 text-white">Delivery Doc: ${totalDelNow} pcs</span>` : `<span class="badge bg-amber-100 text-amber-800">WMS Outbound Queue</span>`}`;
+      const badgeHtml = totalDelNow <= 0
+        ? `<span class="badge bg-amber-100 text-amber-800"><i class="fa-solid fa-truck-fast mr-1"></i>WMS Outbound (${totalOrdQty} pcs)</span>`
+        : remTotal > 0
+          ? `<span class="badge bg-blue-600 text-white">Del Now: ${totalDelNow} • WMS: ${remTotal}</span>`
+          : `<span class="badge bg-emerald-600 text-white">Deliver All (${totalDelNow} pcs)</span>`;
+      document.getElementById('so-del-preview').innerHTML = badgeHtml;
+
       const alertBox = document.getElementById('so-stock-alert');
       if (stockErrors.length) { alertBox.classList.remove('hidden'); alertBox.innerHTML = stockErrors.map(e => `• ${e}`).join('<br/>'); } else alertBox.classList.add('hidden');
 
@@ -746,73 +849,121 @@ export async function renderSales(container) {
       const pointsRedeemed = redCheck.validPoints;
       const pointsDiscount = redCheck.discountAmount;
       const taxable = Math.max(0, beforePoints - pointsDiscount);
-      const tax = Math.round(taxable * (taxRate / 100));
-      const grandTotal = Math.round(taxable + tax + deliveryFee);
+      const taxCalc = Utils.calcTax(taxable, taxObj);
+      const tax = taxCalc.taxAmount;
+      const grandTotal = Math.round(taxCalc.totalWithTax + deliveryFee);
 
-      const earnPreview = LoyaltyEngine.calculateEarnPreview({ netSpend: taxable, customer: effCust, selectedPromo: promo, allPromos: activePromos, date: orderDate, settings });
+      const earnPreview = LoyaltyEngine.calculateEarnPreview({ netSpend: taxCalc.netBeforeTax, customer: effCust, selectedPromo: promo, allPromos: activePromos, date: orderDate, settings });
 
       const balLbl = document.getElementById('so-mbr-bal-lbl');
       const earnLbl = document.getElementById('so-earn-preview');
       if (balLbl) {
         balLbl.textContent = effCust && effCust.isMember !== false
-          ? `${effCust.memberTier} • ${effCust.pointsBalance.toLocaleString()} pts (Max use: ${lastMaxRedeemable})`
+          ? `${effCust.memberTier} • ${effCust.pointsBalance.toLocaleString()} pts`
           : 'Non-Member';
       }
       if (earnLbl) {
-        if (!effCust || effCust.isMember === false) {
-          earnLbl.textContent = 'Select a Member to earn or redeem points.';
-        } else {
-          const promoTags = earnPreview.appliedPromoNames.length ? ` • Promo: ${earnPreview.appliedPromoNames.join(', ')}` : '';
-          earnLbl.innerHTML = `<span class="text-emerald-700">+${earnPreview.totalPoints} pts will be earned</span>${promoTags}${redCheck.reason ? ` <span class="text-rose-600">(${redCheck.reason})</span>` : ''}`;
-        }
+        if (!effCust || effCust.isMember === false) earnLbl.textContent = 'Select a Member for points.';
+        else earnLbl.innerHTML = `<span class="text-emerald-700">+${earnPreview.totalPoints} pts</span>${redCheck.reason ? ` <span class="text-rose-600">(${redCheck.reason})</span>` : ''}`;
       }
 
       if (!userEditedPaid) document.getElementById('so-paid').value = document.getElementById('so-pm').value.toLowerCase().includes('credit') ? 0 : grandTotal;
-      const estGp = taxable - estCost, estGm = taxable > 0 ? ((estGp / taxable) * 100).toFixed(1) : '0.0';
+      const estGp = taxCalc.netBeforeTax - estCost, estGm = taxCalc.netBeforeTax > 0 ? ((estGp / taxCalc.netBeforeTax) * 100).toFixed(1) : '0.0';
+
       document.getElementById('so-summary').innerHTML = `
         <div class="flex justify-between"><span>Subtotal:</span><strong>${Utils.formatMoney(subtotal)}</strong></div>
-        <div class="flex justify-between text-emerald-700"><span>Tier / Voucher Disc:</span><span>-${Utils.formatMoney(tierDisc + voucherDiscAmt)}</span></div>
-        <div class="flex justify-between text-purple-700"><span>Promo Disc:</span><span>-${Utils.formatMoney(promoDisc)}</span></div>
+        ${tierDisc > 0 ? `<div class="flex justify-between text-emerald-700"><span>${selTier.name} Disc (${tierPct}%):</span><span>-${Utils.formatMoney(tierDisc)}</span></div>` : ''}
+        ${voucherDiscAmt > 0 ? `<div class="flex justify-between text-emerald-700"><span>Voucher Disc:</span><span>-${Utils.formatMoney(voucherDiscAmt)}</span></div>` : ''}
+        ${promoDisc > 0 ? `<div class="flex justify-between text-purple-700"><span>Promo Disc:</span><span>-${Utils.formatMoney(promoDisc)}</span></div>` : ''}
         ${pointsDiscount > 0 ? `<div class="flex justify-between text-indigo-700 font-semibold"><span>Points (-${pointsRedeemed} pts):</span><span>-${Utils.formatMoney(pointsDiscount)}</span></div>` : ''}
-        <div class="flex justify-between"><span>Tax (${taxRate}%) + Del:</span><span>${Utils.formatMoney(tax + deliveryFee)}</span></div>
-        <div class="flex justify-between text-sm font-extrabold text-blue-700 pt-1.5 border-t border-blue-200"><span>Grand Total:</span><span>${Utils.formatMoney(grandTotal)}</span></div>
-        ${earnPreview.totalPoints > 0 ? `<div class="text-[11px] font-bold text-purple-700">Earn: +${earnPreview.totalPoints} pts</div>` : ''}
-        ${canMargin() ? `<div class="text-[11px] font-bold text-emerald-700 pt-0.5">Est. GP: ${Utils.formatMoney(estGp)} (${estGm}% GM)</div>` : ''}`;
+        <div class="flex justify-between"><span>Tax (${taxCalc.rate}%${taxCalc.inclusive ? ' Incl.' : ''}) + Del:</span><span>${Utils.formatMoney(tax + deliveryFee)}</span></div>
+        <div class="flex justify-between text-sm font-extrabold text-blue-700 pt-1 border-t border-blue-200"><span>Grand Total:</span><span>${Utils.formatMoney(grandTotal)}</span></div>
+        ${earnPreview.totalPoints > 0 ? `<div class="text-[10px] font-bold text-purple-700">Earn: +${earnPreview.totalPoints} pts</div>` : ''}
+        ${canMargin() ? `<div class="text-[10px] font-bold text-emerald-700">Est. GP: ${Utils.formatMoney(estGp)} (${estGm}% GM)</div>` : ''}`;
 
       return {
         subtotal, totalLineDisc, tierDisc, voucherDiscVal: vDiscVal, voucherDiscType: vDiscType,
         voucherDiscAmt, promoDisc, pointsRedeemed, pointsDiscount,
         pointsEarned: earnPreview.totalPoints,
         pointsPromoNote: earnPreview.appliedPromoNames.join(', '),
-        tax, deliveryFee, grandTotal, stockErrors
+        tax, taxInclusive: taxCalc.inclusive, deliveryFee, grandTotal, stockErrors
       };
     };
 
-    const renderLines = (syncTierPrices = false) => {
-      const tierId = document.getElementById('so-cust').selectedOptions[0]?.dataset.tier;
+    const renderLines = (syncTierPrices = false, focusIndex = -1) => {
+      activePickers.forEach(pk => pk?.destroy?.());
+      activePickers.length = 0;
+
+      const tierId = document.getElementById('so-tier')?.value || '';
       const tbody = document.getElementById('so-lines-body');
-      tbody.innerHTML = !lines.length ? `<tr><td colspan="8" class="p-4 text-center text-slate-400">Click "+ Add Item" or "Scan".</td></tr>` :
-        lines.map((l, idx) => {
-          const prod = products.find(p => p.id === l.productId);
-          const tp = getTierUnitPrice(prod, tierId);
-          if (syncTierPrices || l.price === undefined) { l.price = tp.price; l.isCustomTierPrice = tp.isCustom; }
-          return `<tr id="so-tr-${idx}" class="align-top">
-            <td class="p-1.5"><select data-sp="${idx}" class="input-field line-prod-select text-xs py-1">${products.map(p => `<option value="${p.id}" ${p.id === l.productId ? 'selected' : ''}>${p.type === 'bom' ? '[BOM] ' : ''}${p.name} (${p.sku})</option>`).join('')}</select>${l.fromBom ? `<span class="inline-block mt-1 text-[10px] text-purple-600 font-semibold">Part of BOM: ${l.fromBom}</span>` : ''}${buildBomPreviewBox(prod, l.qty, idx, 'so', products, warehouses)}</td>
-            <td class="p-1.5"><select data-sw="${idx}" class="input-field line-wh-select text-xs py-1">${warehouses.map(w => `<option value="${w.id}" ${w.id === l.warehouseId ? 'selected' : ''}>${w.code || w.name} (Stk: ${getAvail(l.productId, w.id)})</option>`).join('')}</select></td>
-            <td class="p-1.5"><input type="number" min="1" step="any" data-sq="${idx}" class="input-field line-qty-input text-xs py-1" value="${l.qty}"></td>
-            <td class="p-1.5"><input type="number" min="0" max="${l.qty}" step="any" data-sdn="${idx}" class="input-field line-qty-input text-xs py-1 border-blue-300 font-bold text-blue-700" value="${l.deliverNowQty ?? 0}"><div id="so-rem-${idx}" class="text-[10px] text-center mt-0.5"></div></td>
-            <td class="p-1.5"><input type="number" min="0" step="any" data-spr="${idx}" class="input-field line-price-input text-xs py-1" value="${l.price}"></td>
-            <td class="p-1.5"><div class="disc-combo"><input type="number" min="0" step="any" data-sdv="${idx}" class="input-field text-xs py-1" value="${l.discVal || 0}"><select data-sdt="${idx}" class="input-field text-xs py-1"><option value="amt" ${l.discType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${l.discType === 'pct' ? 'selected' : ''}>%</option></select></div></td>
-            <td class="p-1.5 text-right font-bold whitespace-nowrap pt-2.5" id="so-lt-${idx}">0</td>
-            <td class="p-1.5 text-center pt-2"><button type="button" data-srm="${idx}" class="text-rose-500 p-1"><i class="fa-solid fa-trash"></i></button></td>
-          </tr>`;
-        }).join('');
-      tbody.querySelectorAll('[data-sp]').forEach(el => el.onchange = () => {
-        const p = products.find(x => x.id === el.value), bestWh = warehouses.find(w => Number(p.stock?.[w.id] || 0) > 0) || warehouses[0];
-        const tp = getTierUnitPrice(p, document.getElementById('so-cust').selectedOptions[0]?.dataset.tier);
-        lines[el.dataset.sp] = { ...lines[el.dataset.sp], productId: p.id, warehouseId: bestWh?.id || defWh, price: tp.price, isCustomTierPrice: tp.isCustom, cost: p.cost || 0, fromBom: '' };
-        renderLines(false);
+      tbody.innerHTML = !lines.length
+        ? `<tr><td colspan="8" class="p-4 text-center text-slate-400">Click "+ Add Item" or "Scan" below.</td></tr>`
+        : lines.map((l, idx) => {
+            const prod = l.productId ? products.find(p => p.id === l.productId) : null;
+            if (prod && (syncTierPrices || l.price === undefined)) {
+              const tp = getTierUnitPrice(prod, tierId);
+              l.price = tp.price;
+              l.isCustomTierPrice = tp.isCustom;
+            }
+            return `<tr id="so-tr-${idx}" class="align-top">
+              <td class="p-1.5">
+                <div id="so-pp-${idx}"></div>
+                ${l.fromBom ? `<span class="inline-block mt-0.5 text-[10px] text-purple-600 font-semibold">BOM: ${l.fromBom}</span>` : ''}
+                ${buildBomPreviewBox(prod, l.qty, idx, 'so', products, warehouses)}
+              </td>
+              <td class="p-1.5">
+                <select data-sw="${idx}" class="input-field text-xs py-1">
+                  ${warehouses.map(w => `<option value="${w.id}" ${w.id === l.warehouseId ? 'selected' : ''}>${w.code || w.name}${prod ? ` (${getAvail(l.productId, w.id)})` : ''}</option>`).join('')}
+                </select>
+              </td>
+              <td class="p-1.5"><input type="number" min="1" step="any" data-sq="${idx}" class="input-field line-qty-input text-xs py-1 text-center" value="${l.qty}"></td>
+              <td class="p-1.5"><input type="number" min="0" max="${l.qty}" step="any" data-sdn="${idx}" class="input-field line-qty-input text-xs py-1 text-center border-blue-300 font-bold text-blue-700" value="${l.deliverNowQty ?? 0}"><div id="so-rem-${idx}" class="text-[9px] text-center"></div></td>
+              <td class="p-1.5"><input type="number" min="0" step="any" data-spr="${idx}" class="input-field line-price-input text-xs py-1 text-right" value="${l.price || 0}"></td>
+              <td class="p-1.5"><div class="disc-combo"><input type="number" min="0" step="any" data-sdv="${idx}" class="input-field text-xs py-1" value="${l.discVal || 0}"><select data-sdt="${idx}" class="input-field text-xs py-1"><option value="amt" ${l.discType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${l.discType === 'pct' ? 'selected' : ''}>%</option></select></div></td>
+              <td class="p-1.5 text-right font-bold whitespace-nowrap pt-2" id="so-lt-${idx}">0</td>
+              <td class="p-1.5 text-center pt-1.5"><button type="button" data-srm="${idx}" class="text-rose-500 p-1"><i class="fa-solid fa-trash"></i></button></td>
+            </tr>`;
+          }).join('');
+
+      lines.forEach((l, idx) => {
+        const host = document.getElementById(`so-pp-${idx}`);
+        if (!host) return;
+        const pk = Utils.mountProductPicker(host, {
+          products,
+          selectedId: l.productId || '',
+          placeholder: 'Type SKU, Name, Barcode...',
+          metaFn: (p) => {
+            const tot = warehouses.reduce((s, w) => s + getAvail(p.id, w.id), 0);
+            return `${p.sku || '-'} • Stk: ${tot} • ${Utils.formatMoney(getTierUnitPrice(p, tierId).price)}`;
+          },
+          onSelect: (p) => {
+            if (!p) {
+              lines[idx].productId = '';
+              lines[idx].price = 0;
+              lines[idx].cost = 0;
+              updateTotalsOnly();
+              return;
+            }
+            const bestWh = warehouses.find(w => getAvail(p.id, w.id) > 0) || warehouses[0];
+            const tp = getTierUnitPrice(p, document.getElementById('so-tier')?.value || '');
+            const mode = document.getElementById('so-fulfill-mode').value;
+            lines[idx] = {
+              ...lines[idx],
+              productId: p.id,
+              warehouseId: bestWh?.id || defWh,
+              price: tp.price,
+              isCustomTierPrice: tp.isCustom,
+              cost: p.cost || 0,
+              deliverNowQty: mode === 'FULL' ? Number(lines[idx].qty || 1) : (mode === 'PENDING' ? 0 : lines[idx].deliverNowQty),
+              fromBom: ''
+            };
+            renderLines(false);
+          }
+        });
+        activePickers.push(pk);
+        if (idx === focusIndex) pk?.focus();
       });
+
       tbody.querySelectorAll('[data-so-explode]').forEach(btn => btn.onclick = () => {
         const idx = Number(btn.dataset.soExplode), line = lines[idx], bp = products.find(p => p.id === line?.productId);
         if (!bp) return;
@@ -835,7 +986,7 @@ export async function renderSales(container) {
       tbody.querySelectorAll('[data-sdn]').forEach(el => el.oninput = () => {
         const idx = el.dataset.sdn;
         lines[idx].deliverNowQty = Math.min(Number(lines[idx].qty || 0), Math.max(0, Number(el.value) || 0));
-        const st = getFulfillmentStats(lines.map(l => ({ qty: l.qty, deliveredQty: l.deliverNowQty })));
+        const st = getFulfillmentStats(lines.filter(l => l.productId).map(l => ({ qty: l.qty, deliveredQty: l.deliverNowQty })));
         document.getElementById('so-fulfill-mode').value = st.status === 'Delivered' ? 'FULL' : st.status === 'Pending' ? 'PENDING' : 'PARTIAL';
         updateTotalsOnly();
       });
@@ -847,7 +998,7 @@ export async function renderSales(container) {
     };
 
     if (!existing) document.getElementById('so-del-addr').value = document.getElementById('so-cust').selectedOptions[0]?.dataset.addr || '';
-    renderLines(!existing && !preloadedItems);
+    renderLines(false);
     refreshCreditBanner();
 
     document.getElementById('so-fulfill-mode').onchange = (e) => {
@@ -857,12 +1008,17 @@ export async function renderSales(container) {
     };
     document.getElementById('so-paid').oninput = () => { userEditedPaid = true; };
     document.getElementById('so-cust').onchange = () => {
-      document.getElementById('so-del-addr').value = document.getElementById('so-cust').selectedOptions[0]?.dataset.addr || '';
+      const opt = document.getElementById('so-cust').selectedOptions[0];
+      document.getElementById('so-del-addr').value = opt?.dataset.addr || '';
+      if (opt?.dataset.tier && document.getElementById('so-tier')) {
+        document.getElementById('so-tier').value = opt.dataset.tier;
+      }
       const rInp = document.getElementById('so-redeem-pts');
       if (rInp && !existing) rInp.value = 0;
       renderLines(true);
       refreshCreditBanner();
     };
+    document.getElementById('so-tier').onchange = () => renderLines(true);
     document.getElementById('so-redeem-pts').oninput = updateTotalsOnly;
     document.getElementById('so-redeem-max-btn').onclick = () => {
       document.getElementById('so-redeem-pts').value = lastMaxRedeemable;
@@ -870,12 +1026,13 @@ export async function renderSales(container) {
     };
     ['so-tax', 'so-promo', 'so-pm', 'so-vdisc-type', 'so-date'].forEach(id => document.getElementById(id).onchange = () => { if (id === 'so-pm') userEditedPaid = false; updateTotalsOnly(); });
     ['so-del-fee', 'so-vdisc-val'].forEach(id => document.getElementById(id).oninput = updateTotalsOnly);
+
     document.getElementById('so-add-ln').onclick = () => {
-      if (!products.length) return Utils.toast('Add products first', 'error');
-      const p = products[0], bestWh = warehouses.find(w => Number(p.stock?.[w.id] || 0) > 0) || warehouses[0];
-      lines.push({ productId: p.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: document.getElementById('so-fulfill-mode').value === 'FULL' ? 1 : 0, discVal: 0, discType: 'amt' });
-      renderLines(true);
+      const mode = document.getElementById('so-fulfill-mode').value;
+      lines.push({ productId: '', warehouseId: defWh, qty: 1, deliverNowQty: mode === 'FULL' ? 1 : 0, price: 0, cost: 0, discVal: 0, discType: 'amt' });
+      renderLines(false, lines.length - 1);
     };
+
     document.getElementById('so-scan-add').onclick = () => runScan((code) => {
       const mbrHit = customers.find(c => c.memberCode && String(c.memberCode).toLowerCase() === String(code || '').trim().toLowerCase());
       if (mbrHit) {
@@ -886,6 +1043,7 @@ export async function renderSales(container) {
       const m = findProdByCode(products, code);
       if (!m) return Utils.toast(`Barcode "${code}" not found`, 'error');
       const mode = document.getElementById('so-fulfill-mode').value;
+      const tierId = document.getElementById('so-tier')?.value || '';
       const existingLine = lines.find(l => l.productId === m.id);
       if (existingLine) {
         existingLine.qty = Number(existingLine.qty || 0) + 1;
@@ -893,10 +1051,14 @@ export async function renderSales(container) {
         Utils.toast(`+1 Qty: ${m.name} (Total: ${existingLine.qty})`);
         renderLines(false);
       } else {
-        const bestWh = warehouses.find(w => Number(m.stock?.[w.id] || 0) > 0) || warehouses[0];
-        lines.push({ productId: m.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: mode === 'FULL' ? 1 : 0, discVal: 0, discType: 'amt' });
+        const bestWh = warehouses.find(w => getAvail(m.id, w.id) > 0) || warehouses[0];
+        const tp = getTierUnitPrice(m, tierId);
+        const blankIdx = lines.findIndex(l => !l.productId);
+        const newLine = { productId: m.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: mode === 'FULL' ? 1 : 0, price: tp.price, isCustomTierPrice: tp.isCustom, cost: m.cost || 0, discVal: 0, discType: 'amt' };
+        if (blankIdx >= 0) lines[blankIdx] = newLine;
+        else lines.push(newLine);
         Utils.toast(`Added: ${m.name}`);
-        renderLines(true);
+        renderLines(false);
       }
     });
 
@@ -905,13 +1067,14 @@ export async function renderSales(container) {
       const btn = document.getElementById('btn-so-submit');
       try {
         const validLines = lines.filter(l => l.productId && Number(l.qty) > 0);
-        if (!validLines.length) return Utils.toast('Add at least one item', 'error');
+        if (!validLines.length) return Utils.toast('Select at least one item', 'error');
         const totals = updateTotalsOnly();
         if (totals.stockErrors.length) return Utils.toast('Insufficient stock for Deliver Now qty!', 'error');
 
         const date = document.getElementById('so-date').value || Utils.today();
         const dueDate = Utils.addDays(date, Number(document.getElementById('so-term').selectedOptions[0]?.dataset.days || 0));
         const cust = customers.find(c => c.id === document.getElementById('so-cust').value);
+        const selTier = getSelectedTierObj();
         const method = document.getElementById('so-pm').value;
         const paidAmount = Math.min(totals.grandTotal, Math.max(0, Number(document.getElementById('so-paid').value) || 0));
         const dueAmount = Math.max(0, totals.grandTotal - paidAmount);
@@ -975,8 +1138,10 @@ export async function renderSales(container) {
           ...(existing || {}), invoiceNo, date, dueDate, warehouseId: distinctWhs[0] || defWh, isCrossLocation: distinctWhs.length > 1,
           deliveryStatus: fStats.status, orderStage: initialOrderStage, invoiceIssued: true,
           customerId: cust?.id || '', customerName: cust?.name || 'Walk-in',
+          priceTierId: selTier?.id || '', priceTierName: selTier?.name || 'Regular',
           employeeId: emp?.id || '', employeeName: emp?.name || 'Admin', commissionAmount: totals.grandTotal * ((Number(emp?.commissionPct) || 0) / 100),
-          taxTierId: document.getElementById('so-tax').value, paymentTermId: document.getElementById('so-term').value, promoId: document.getElementById('so-promo').value,
+          taxTierId: document.getElementById('so-tax').value, taxInclusive: totals.taxInclusive,
+          paymentTermId: document.getElementById('so-term').value, promoId: document.getElementById('so-promo').value,
           deliveryMethod: document.getElementById('so-del-meth').value, deliveryAddress: document.getElementById('so-del-addr').value.trim(),
           paymentMethod: method, paidAmount, dueAmount, paymentStatus, note: soNote,
           items: enrichedItems, fifoCogs, fifoBreakdown, subtotal: totals.subtotal, totalLineDisc: totals.totalLineDisc, tierDisc: totals.tierDisc,
@@ -1006,6 +1171,7 @@ export async function renderSales(container) {
         }
         await Audit.log(existing ? 'SALE_EDITED' : 'SALE_CREATED', 'sales', `${invoiceNo} (${initialOrderStage})`);
         if (!existing) sendTelegramSaleSafe(record);
+        activePickers.forEach(pk => pk?.destroy?.());
         Utils.closeModal();
         Utils.toast(fStats.status !== 'Delivered' ? `SO ${invoiceNo} reserved & sent to WMS Outbound!` : `Sales Order ${invoiceNo} saved!`);
         await window.ERP?.refreshWmsBadges?.();
@@ -1026,7 +1192,7 @@ export async function renderSales(container) {
       <td class="p-3"><div class="font-mono font-bold text-slate-800">${s.invoiceNo}</div><div class="text-[11px] text-slate-400">${s.date}</div></td>
       <td class="p-3">
         <div class="font-semibold">${s.customerName}</div>
-        <div class="text-[10px] text-slate-400">${f.totalLines} item(s)${Number(s.pointsEarned || 0) > 0 ? ` • <span class="text-purple-700 font-bold">+${s.pointsEarned} pts</span>` : ''}${Number(s.pointsRedeemed || 0) > 0 ? ` • <span class="text-rose-600 font-bold">-${s.pointsRedeemed} pts</span>` : ''}</div>
+        <div class="text-[10px] text-slate-400">${f.totalLines} item(s)${s.priceTierName ? ` • ${s.priceTierName}` : ''}${Number(s.pointsEarned || 0) > 0 ? ` • <span class="text-purple-700 font-bold">+${s.pointsEarned} pts</span>` : ''}</div>
       </td>
       <td class="p-3">
         <div class="flex items-center gap-1.5 flex-wrap"><span class="badge ${stBadge.cls}">${stageId}</span><span class="text-[11px] font-bold">${f.delivered}/${f.ordered}</span>${f.remaining > 0 ? `<span class="text-[10px] font-bold text-amber-700">(${f.remaining} WMS)</span>` : ''}</div>
@@ -1100,7 +1266,7 @@ export async function renderSales(container) {
       if (prod && wh && qty > 0) {
         const total = qty * price, invNo = Utils.genDocNo('INV'), d = r.Date || Utils.today();
         const fRes = await FIFO.consume({ productId: prod.id, warehouseId: wh.id, qty, fallbackCost: prod.cost || 0 });
-        const items = [{ productId: prod.id, name: prod.name, warehouseId: wh.id, warehouseName: wh.name, qty, deliveredQty: qty, price, cost: fRes.avgUnitCost, fifoLineCost: fRes.totalCost, discVal: 0, discType: 'amt', discAmt: 0 }];
+        const items = [{ productId: prod.id, sku: prod.sku || '', name: prod.name, warehouseId: wh.id, warehouseName: wh.name, qty, deliveredQty: qty, price, cost: fRes.avgUnitCost, fifoLineCost: fRes.totalCost, discVal: 0, discType: 'amt', discAmt: 0 }];
         await adjustStock(items, -1);
         await WMSEngine.logMovement({ type: 'OUT', date: d, warehouseId: wh.id, warehouseName: wh.name, product: prod, qty, refType: 'SO', refDocNo: invNo, note: 'Excel Import' });
         await DB.save('sales', { invoiceNo: invNo, date: d, dueDate: d, warehouseId: wh.id, deliveryStatus: 'Delivered', orderStage: 'Delivered', customerId: cust?.id || '', customerName: cust?.name || 'Walk-in', paymentMethod: 'Cash', paidAmount: total, dueAmount: 0, paymentStatus: 'Paid', deliveryMethod: 'Self-Pickup', items, fifoCogs: fRes.totalCost, fifoBreakdown: fRes.breakdown, subtotal: total, tierDisc: 0, voucherDiscAmt: 0, promoDisc: 0, pointsEarned: 0, pointsRedeemed: 0, pointsDiscount: 0, tax: 0, deliveryFee: 0, grandTotal: total });
@@ -1150,13 +1316,13 @@ export function printSalesInvoice(sale, settings) {
         }).join('')}
       </tbody>
     </table>`,
-    totalsHTML: `<div>Subtotal: <strong>${Utils.formatMoney(sale.subtotal)}</strong></div>${hasAnyDisc ? `<div style="color:#047857;">Line Disc: -${Utils.formatMoney(totalLineDiscSum)}</div>` : ''}${sale.tierDisc > 0 ? `<div style="color:#047857;">Tier Disc: -${Utils.formatMoney(sale.tierDisc)}</div>` : ''}${sale.voucherDiscAmt > 0 ? `<div style="color:#047857;">Voucher Disc: -${Utils.formatMoney(sale.voucherDiscAmt)}</div>` : ''}${sale.promoDisc > 0 ? `<div style="color:#6d28d9;">Promo Disc: -${Utils.formatMoney(sale.promoDisc)}</div>` : ''}${Number(sale.pointsDiscount || 0) > 0 ? `<div>Points Used (-${sale.pointsRedeemed} pts): -${Utils.formatMoney(sale.pointsDiscount)}</div>` : ''}<div>Tax: ${Utils.formatMoney(sale.tax || 0)}</div>${sale.deliveryFee > 0 ? `<div>Delivery: ${Utils.formatMoney(sale.deliveryFee)}</div>` : ''}<div style="font-size:15px;font-weight:800;margin-top:6px;border-top:2px solid #0f172a;padding-top:4px;">TOTAL: ${Utils.formatMoney(sale.grandTotal)}</div><div>Paid: ${Utils.formatMoney(sale.paidAmount || 0)}</div>${sale.dueAmount > 0 ? `<div style="font-weight:800;color:#b91c1c;">DUE: ${Utils.formatMoney(sale.dueAmount)}</div>` : ''}`,
+    totalsHTML: `<div>Subtotal: <strong>${Utils.formatMoney(sale.subtotal)}</strong></div>${hasAnyDisc ? `<div style="color:#047857;">Line Disc: -${Utils.formatMoney(totalLineDiscSum)}</div>` : ''}${sale.tierDisc > 0 ? `<div style="color:#047857;">Tier Disc: -${Utils.formatMoney(sale.tierDisc)}</div>` : ''}${sale.voucherDiscAmt > 0 ? `<div style="color:#047857;">Voucher Disc: -${Utils.formatMoney(sale.voucherDiscAmt)}</div>` : ''}${sale.promoDisc > 0 ? `<div style="color:#6d28d9;">Promo Disc: -${Utils.formatMoney(sale.promoDisc)}</div>` : ''}${Number(sale.pointsDiscount || 0) > 0 ? `<div>Points Used (-${sale.pointsRedeemed} pts): -${Utils.formatMoney(sale.pointsDiscount)}</div>` : ''}<div>Tax${sale.taxInclusive ? ' (Incl.)' : ''}: ${Utils.formatMoney(sale.tax || 0)}</div>${sale.deliveryFee > 0 ? `<div>Delivery: ${Utils.formatMoney(sale.deliveryFee)}</div>` : ''}<div style="font-size:15px;font-weight:800;margin-top:6px;border-top:2px solid #0f172a;padding-top:4px;">TOTAL: ${Utils.formatMoney(sale.grandTotal)}</div><div>Paid: ${Utils.formatMoney(sale.paidAmount || 0)}</div>${sale.dueAmount > 0 ? `<div style="font-weight:800;color:#b91c1c;">DUE: ${Utils.formatMoney(sale.dueAmount)}</div>` : ''}`,
     settings
   });
 }
 
 /* =========================================================
-2. QUOTATIONS (PAGINATED + DEBOUNCED + SCAN)
+2. QUOTATIONS (PRICE TIER + BLANK KEYWORD PICKER + INCLUSIVE/EXCLUSIVE TAX)
    ========================================================= */
 export async function renderQuotations(container) {
   const [quotations, products, customers, tiers, allWarehouses, taxTiers, settingsList] = await Promise.all([
@@ -1182,281 +1348,13 @@ export async function renderQuotations(container) {
     </div>`;
 
   const openQtModal = (existing = null, preloadedItems = null, preloadedNote = '') => {
-    const q = existing || { date: Utils.today(), validUntil: Utils.addDays(Utils.today(), 14), customerId: customers[0]?.id || '', taxTierId: taxTiers[0]?.id || '', voucherDiscVal: 0, voucherDiscType: 'amt', note: preloadedNote, items: preloadedItems || (products[0] ? [{ productId: products[0].id, qty: 1, price: products[0].price, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }] : []) };
-    const lines = JSON.parse(JSON.stringify(q.items || []));
-    Utils.openModal(existing ? `Edit Quotation: ${q.quoteNo}` : 'Create Professional Quotation', `
-      <form id="f-qt" class="space-y-3" novalidate>
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div><label class="text-[11px] font-semibold">Date</label><input id="qt-d" type="date" class="input-field text-xs" value="${q.date}"></div>
-          <div><label class="text-[11px] font-semibold">Valid Until</label><input id="qt-v" type="date" class="input-field text-xs" value="${q.validUntil}"></div>
-          <div><label class="text-[11px] font-semibold">Customer</label><select id="qt-c" class="input-field text-xs">${customers.map(c => {
-            const t = resolveCustomerTier(c, tiers);
-            return `<option value="${c.id}" data-tier="${t.id}" ${c.id === q.customerId ? 'selected' : ''}>${c.name}</option>`;
-          }).join('')}</select></div>
-          <div><label class="text-[11px] font-semibold">Tax Tier</label><select id="qt-tx" class="input-field text-xs">${taxTiers.map(t => `<option value="${t.id}" data-rate="${t.rate}" ${t.id === q.taxTierId ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>
-        </div>
-        <div class="flex flex-wrap justify-between items-center gap-2 pt-2 border-t">
-          <span class="text-xs font-bold text-slate-700">Quoted Line Items</span>
-          <div class="flex gap-1.5">
-            <button type="button" id="qt-scan" class="btn-secondary text-xs py-1 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode"></i> Scan</button>
-            <button type="button" id="qt-add" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
-          </div>
-        </div>
-        <div class="border rounded-xl overflow-x-auto max-h-72"><table class="w-full text-xs text-left"><thead class="bg-slate-50 border-b text-slate-600"><tr><th class="p-2">Product</th><th class="p-2 text-center">Qty</th><th class="p-2 text-right">Price</th><th class="p-2">Line Disc</th><th class="p-2 text-right">Net</th><th class="p-2 w-8"></th></tr></thead><tbody id="qt-lines" class="divide-y"></tbody></table></div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t items-start">
-          <div class="space-y-2.5">
-            <div><label class="text-[11px] font-semibold block mb-1">Voucher Discount</label><div class="disc-combo"><input id="qt-vdv" type="number" min="0" step="any" class="input-field text-xs" value="${q.voucherDiscVal || 0}"><select id="qt-vdt" class="input-field text-xs"><option value="amt" ${q.voucherDiscType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${q.voucherDiscType === 'pct' ? 'selected' : ''}>%</option></select></div></div>
-            <div><label class="text-[11px] font-semibold">Terms / Remarks</label><textarea id="qt-note" rows="3" class="input-field text-xs">${q.note || ''}</textarea></div>
-          </div>
-          <div id="qt-sum" class="p-3.5 bg-blue-50/70 rounded-xl border border-blue-200 text-right text-xs space-y-1"></div>
-        </div>
-        <div class="flex justify-end gap-2 pt-2 border-t"><button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button><button type="submit" id="btn-qt-submit" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> Save Quotation</button></div>
-      </form>`, 'xl');
+    const defTax = Utils.getDefaultTaxTier(taxTiers);
+    const initCust = customers.find(c => c.id === (existing?.customerId || customers[0]?.id));
+    const initTier = resolveCustomerTier(initCust, tiers);
 
-    const updateQtTotalsOnly = () => {
-      let subtotal = 0, cost = 0;
-      lines.forEach((l, idx) => {
-        const prod = products.find(p => p.id === l.productId), qty = Number(l.qty) || 0, gross = qty * (Number(l.price) || 0);
-        l.discAmt = Utils.calcDiscount(gross, l.discVal, l.discType);
-        const net = Math.max(0, gross - l.discAmt); subtotal += net; cost += qty * (Number(l.cost) || 0);
-        const cell = document.getElementById(`qt-lt-${idx}`); if (cell) cell.textContent = Utils.formatMoney(net);
-        const bomBox = document.getElementById(`qt-bom-parts-${idx}`); if (bomBox && prod?.type === 'bom') bomBox.innerHTML = buildBomPartsListHtml(prod, qty, products, warehouses);
-      });
-      const vdv = Number(document.getElementById('qt-vdv').value || 0), vdt = document.getElementById('qt-vdt').value;
-      const voucherDiscAmt = Utils.calcDiscount(subtotal, vdv, vdt), taxable = Math.max(0, subtotal - voucherDiscAmt);
-      const taxRate = Number(document.getElementById('qt-tx').selectedOptions[0]?.dataset.rate || 0), tax = Math.round(taxable * (taxRate / 100));
-      const grandTotal = Math.round(taxable + tax), gp = taxable - cost, marginPct = taxable > 0 ? ((gp / taxable) * 100).toFixed(1) : '0.0';
-      document.getElementById('qt-sum').innerHTML = `<div class="flex justify-between"><span>Subtotal:</span><strong>${Utils.formatMoney(subtotal)}</strong></div><div class="flex justify-between text-emerald-700"><span>Voucher Disc:</span><span>-${Utils.formatMoney(voucherDiscAmt)}</span></div><div class="flex justify-between"><span>Tax (${taxRate}%):</span><span>${Utils.formatMoney(tax)}</span></div><div class="flex justify-between text-sm font-extrabold text-blue-700 border-t pt-1"><span>Quoted Total:</span><span>${Utils.formatMoney(grandTotal)}</span></div>${canMargin() ? `<div class="text-[11px] font-bold text-emerald-700 pt-1">Est. GP: ${Utils.formatMoney(gp)} (${marginPct}% GM)</div>` : ''}`;
-      return { subtotal, voucherDiscVal: vdv, voucherDiscType: vdt, voucherDiscAmt, tax, grandTotal, marginPct };
-    };
-
-    const renderQtLines = () => {
-      const tierId = document.getElementById('qt-c').selectedOptions[0]?.dataset.tier;
-      const tbody = document.getElementById('qt-lines');
-      tbody.innerHTML = !lines.length ? `<tr><td colspan="6" class="p-4 text-center text-slate-400">Click "+ Add Item" or "Scan".</td></tr>` :
-        lines.map((l, idx) => {
-          const prod = products.find(p => p.id === l.productId);
-          return `<tr class="align-top"><td class="p-1.5"><select data-qp="${idx}" class="input-field line-prod-select text-xs py-1">${products.map(p => `<option value="${p.id}" ${p.id === l.productId ? 'selected' : ''}>${p.type === 'bom' ? '[BOM] ' : ''}${p.name} (${p.sku})</option>`).join('')}</select>${buildBomPreviewBox(prod, l.qty, idx, 'qt', products, warehouses)}</td><td class="p-1.5"><input type="number" min="1" step="any" data-qq="${idx}" class="input-field line-qty-input text-xs py-1" value="${l.qty}"></td><td class="p-1.5"><input type="number" min="0" step="any" data-qpr="${idx}" class="input-field line-price-input text-xs py-1" value="${l.price}"></td><td class="p-1.5"><div class="disc-combo"><input type="number" min="0" step="any" data-qdv="${idx}" class="input-field text-xs py-1" value="${l.discVal || 0}"><select data-qdt="${idx}" class="input-field text-xs py-1"><option value="amt" ${l.discType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${l.discType === 'pct' ? 'selected' : ''}>%</option></select></div></td><td class="p-1.5 text-right font-bold pt-2.5" id="qt-lt-${idx}">0</td><td class="p-1.5 text-center pt-2"><button type="button" data-qrm="${idx}" class="text-rose-500 p-1"><i class="fa-solid fa-trash"></i></button></td></tr>`;
-        }).join('');
-      tbody.querySelectorAll('[data-qp]').forEach(el => el.onchange = () => { const p = products.find(x => x.id === el.value); lines[el.dataset.qp] = { productId: p.id, qty: lines[el.dataset.qp].qty, price: getTierUnitPrice(p, tierId).price, cost: p.cost || 0, discVal: 0, discType: 'amt' }; renderQtLines(); });
-      tbody.querySelectorAll('[data-qt-explode]').forEach(btn => btn.onclick = () => {
-        const idx = Number(btn.dataset.qtExplode), line = lines[idx], bp = products.find(p => p.id === line?.productId);
-        if (!bp) return;
-        const exploded = explodeBomComponents(bp, Math.max(1, Number(line.qty) || 1), products, warehouses).map(it => ({ ...it, price: getTierUnitPrice(products.find(p => p.id === it.productId), tierId).price }));
-        lines.splice(idx, 1, ...exploded); renderQtLines();
-      });
-      tbody.querySelectorAll('[data-qq]').forEach(el => el.oninput = () => { lines[el.dataset.qq].qty = Number(el.value) || 0; updateQtTotalsOnly(); });
-      tbody.querySelectorAll('[data-qpr]').forEach(el => el.oninput = () => { lines[el.dataset.qpr].price = Number(el.value) || 0; updateQtTotalsOnly(); });
-      tbody.querySelectorAll('[data-qdv]').forEach(el => el.oninput = () => { lines[el.dataset.qdv].discVal = Number(el.value) || 0; updateQtTotalsOnly(); });
-      tbody.querySelectorAll('[data-qdt]').forEach(el => el.onchange = () => { lines[el.dataset.qdt].discType = el.value; updateQtTotalsOnly(); });
-      tbody.querySelectorAll('[data-qrm]').forEach(el => el.onclick = () => { lines.splice(el.dataset.qrm, 1); renderQtLines(); });
-      updateQtTotalsOnly();
-    };
-    renderQtLines();
-    document.getElementById('qt-vdv').oninput = updateQtTotalsOnly;
-    document.getElementById('qt-vdt').onchange = updateQtTotalsOnly;
-    document.getElementById('qt-tx').onchange = updateQtTotalsOnly;
-    document.getElementById('qt-add').onclick = () => { if (products[0]) { lines.push({ productId: products[0].id, qty: 1, price: products[0].price, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }); renderQtLines(); } };
-    document.getElementById('qt-scan').onclick = () => runScan((code) => {
-      const m = findProdByCode(products, code);
-      if (!m) return Utils.toast(`Barcode "${code}" not found`, 'error');
-      const existingLine = lines.find(l => l.productId === m.id);
-      if (existingLine) {
-        existingLine.qty = Number(existingLine.qty || 0) + 1;
-        Utils.toast(`+1 Qty: ${m.name} (Total: ${existingLine.qty})`);
-      } else {
-        const tierId = document.getElementById('qt-c').selectedOptions[0]?.dataset.tier;
-        lines.push({ productId: m.id, qty: 1, price: getTierUnitPrice(m, tierId).price, cost: m.cost || 0, discVal: 0, discType: 'amt' });
-        Utils.toast(`Added: ${m.name}`);
-      }
-      renderQtLines();
-    });
-    document.getElementById('f-qt').onsubmit = async (e) => {
-      e.preventDefault();
-      try {
-        const validLines = lines.filter(l => l.productId && Number(l.qty) > 0);
-        if (!validLines.length) return Utils.toast('Add at least one item', 'error');
-        const cust = customers.find(c => c.id === document.getElementById('qt-c').value), t = updateQtTotalsOnly(), quoteNo = existing?.quoteNo || Utils.genDocNo('QT');
-        await DB.save('quotations', {
-          ...(existing || { status: 'Open' }), quoteNo, date: document.getElementById('qt-d').value || Utils.today(), validUntil: document.getElementById('qt-v').value || Utils.addDays(Utils.today(), 14),
-          customerId: cust?.id || '', customerName: cust?.name || 'Walk-in', taxTierId: document.getElementById('qt-tx').value, note: document.getElementById('qt-note').value.trim(),
-          items: validLines.map(l => ({ ...l, qty: Number(l.qty), price: Number(l.price || 0), name: products.find(p => p.id === l.productId)?.name || '' })),
-          subtotal: t.subtotal, voucherDiscVal: t.voucherDiscVal, voucherDiscType: t.voucherDiscType, voucherDiscAmt: t.voucherDiscAmt, tax: t.tax, grandTotal: t.grandTotal, marginPct: t.marginPct
-        });
-        Utils.closeModal(); Utils.toast(`Quotation ${quoteNo} saved!`); renderQuotations(container);
-      } catch (err) { Utils.toast(`Save failed: ${err.message}`, 'error'); }
-    };
-  };
-
-  const renderQtRow = (q) => `<tr class="clickable-row"><td class="p-3 font-mono font-bold">${q.quoteNo}</td><td class="p-3">${q.date} → ${q.validUntil}</td><td class="p-3 font-semibold">${q.customerName}</td>${canMargin() ? `<td class="p-3 text-right font-bold text-emerald-700" data-sort="${q.marginPct || 0}">${q.marginPct || 0}%</td>` : ''}<td class="p-3 text-right font-bold text-blue-600" data-sort="${q.grandTotal || 0}">${Utils.formatMoney(q.grandTotal)}</td><td class="p-3"><span class="badge ${q.status === 'Converted' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}">${q.status}</span></td><td class="p-3 text-right whitespace-nowrap space-x-1">${q.status !== 'Converted' ? `<button data-cv-qt="${q.id}" class="px-2 py-1 bg-emerald-600 text-white rounded text-[11px] font-semibold">To SO</button>` : ''}<button data-pr-qt="${q.id}" class="btn-secondary text-[11px] py-1 px-2"><i class="fa-solid fa-print"></i></button>${canMod() ? `<button data-ed-qt="${q.id}" class="text-blue-600 font-semibold px-1">Edit</button><button data-dl-qt="${q.id}" class="text-rose-600 px-1">Delete</button>` : ''}</td></tr>`;
-
-  const drawList = () => {
-    const qStr = document.getElementById('qt-search').value.trim().toLowerCase();
-    const list = quotations.filter(q => !qStr || `${q.quoteNo} ${q.customerName}`.toLowerCase().includes(qStr)).slice().reverse();
-    const tbody = document.getElementById('qt-tbody');
-    const pager = document.getElementById('qt-pager');
-    const res = Utils.paginateTable({
-      rows: list,
-      page: curPage,
-      pageSize,
-      tbodyEl: tbody,
-      pagerEl: pager,
-      renderRow: renderQtRow,
-      emptyHtml: `<tr><td colspan="7" class="p-8 text-center text-slate-400">No quotations found.</td></tr>`,
-      onPageChange: (nextPg) => { curPage = nextPg; drawList(); }
-    });
-    curPage = res.page;
-
-    tbody.querySelectorAll('[data-ed-qt]').forEach(b => b.onclick = () => openQtModal(quotations.find(x => x.id === b.dataset.edQt)));
-    tbody.querySelectorAll('[data-dl-qt]').forEach(b => b.onclick = async () => { if (confirm('Delete quotation?')) { await DB.remove('quotations', b.dataset.dlQt); renderQuotations(container); } });
-    tbody.querySelectorAll('[data-pr-qt]').forEach(b => b.onclick = () => {
-      const q = quotations.find(x => x.id === b.dataset.prQt);
-      Utils.printDocument({ title: 'QUOTATION', docNo: q.quoteNo, date: q.date, dueDate: q.validUntil, statusBadge: (q.status || 'OPEN').toUpperCase(), partyTitle: 'Prepared For', partyName: q.customerName, partyMeta: Utils.nl2br(q.note || ''), bodyHTML: `<table><thead><tr><th>Description</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Price</th><th style="text-align:right;">Total</th></tr></thead><tbody>${(q.items || []).map(i => `<tr><td>${i.name}</td><td style="text-align:right;">${i.qty}</td><td style="text-align:right;">${Utils.formatMoney(i.price)}</td><td style="text-align:right;font-weight:700;">${Utils.formatMoney((i.qty * i.price) - (i.discAmt || 0))}</td></tr>`).join('')}</tbody></table>`, totalsHTML: `<div>Subtotal: ${Utils.formatMoney(q.subtotal)}</div><div>Tax: ${Utils.formatMoney(q.tax || 0)}</div><div style="font-size:15px;font-weight:800;">TOTAL: ${Utils.formatMoney(q.grandTotal)}</div>`, settings, forceA4: true });
-    });
-    tbody.querySelectorAll('[data-cv-qt]').forEach(b => b.onclick = async () => {
-      const q = quotations.find(x => x.id === b.dataset.cvQt); if (!q) return;
-      q.status = 'Converted'; await DB.save('quotations', q);
-      window.ERP.pendingOrderExplosion = { targetRoute: 'sales', bomName: `Quotation ${q.quoteNo}`, items: (q.items || []).map(i => ({ ...i, warehouseId: warehouses[0]?.id || '', deliverNowQty: 0 })) };
-      window.ERP.navigate('sales');
-    });
-    Utils.enableTableSort?.(container);
-  };
-  document.getElementById('qt-search').oninput = Utils.debounce(() => { curPage = 1; drawList(); }, 220);
-  document.getElementById('qt-page-size').onchange = (e) => { pageSize = Number(e.target.value) || 50; curPage = 1; drawList(); };
-  document.getElementById('btn-new-qt').onclick = () => openQtModal();
-  document.getElementById('btn-exp-qt').onclick = () => ExcelTool.exportJSON(quotations, `Quotations_${Utils.today()}.xlsx`, 'Quotations');
-  drawList();
-  if (window.ERP?.pendingOrderExplosion?.targetRoute === 'quotations') { const exp = window.ERP.pendingOrderExplosion; window.ERP.pendingOrderExplosion = null; openQtModal(null, exp.items, `Exploded from BOM: ${exp.bomName}`); }
-}
-
-/* =========================================================
-3. SALES RETURNS (2-WAY WMS SYNC)
-   ========================================================= */
-export async function renderSalesReturns(container) {
-  const [allReturns, allSales, products, allWarehouses, settingsList] = await Promise.all([DB.getAll('returns'), DB.getAll('sales'), DB.getAll('products'), DB.getAll('warehouses'), DB.getAll('settings')]);
-  const warehouses = BranchGuard.filterWarehouses(allWarehouses);
-  const sales = BranchGuard.filterRecords(allSales);
-  const settings = settingsList[0] || {};
-  const saleReturns = allReturns.filter(r => r.type === 'SALE_RETURN');
-  let curPage = 1;
-
-  container.innerHTML = `
-    <div class="flex flex-wrap gap-2 justify-between items-center mb-4">
-      <div class="flex gap-2"><button id="btn-new-sret" class="btn-primary"><i class="fa-solid fa-rotate-left"></i> New Sales Return</button><button id="btn-exp-sret" class="btn-secondary"><i class="fa-solid fa-file-excel text-emerald-600"></i> ${i18n.t('export_excel')}</button></div>
-      <input id="sr-search" class="input-field w-52 text-xs" placeholder="Search Credit Note..." />
-    </div>
-    <div class="card overflow-hidden">
-      <div class="overflow-x-auto"><table class="w-full text-xs text-left"><thead class="bg-slate-50 border-b text-slate-600"><tr><th class="p-3">Credit Note</th><th class="p-3">Date</th><th class="p-3">Ref Invoice</th><th class="p-3">Customer</th><th class="p-3">Settlement</th><th class="p-3 text-right">Amount</th><th class="p-3 text-right">Actions</th></tr></thead><tbody id="sr-tbody" class="divide-y"></tbody></table></div>
-      <div id="sr-pager" class="px-3.5 py-2.5 bg-slate-50 border-t"></div>
-    </div>`;
-
-  const reverseSaleReturn = async (ret) => {
-    await adjustStock((ret.items || []).map(i => ({ ...i, warehouseId: ret.warehouseId, deliveredQty: i.qty })), -1);
-    await FIFO.removeByRef(ret.returnNo);
-    await WMSEngine.removeLogsByRef(ret.returnNo);
-    if (ret.refundMethod === 'Deduct Credit Due') {
-      const s = (await DB.getAll('sales')).find(x => x.id === ret.refDocId);
-      if (s) { s.dueAmount = Number(s.dueAmount || 0) + Number(ret.totalAmount || 0); s.paymentStatus = s.dueAmount > 0 ? 'Partial' : 'Paid'; await DB.save('sales', s); }
-    } else {
-      for (const py of (await DB.getAll('payments')).filter(x => x.refNo === ret.returnNo)) await DB.remove('payments', py.id);
-    }
-  };
-
-  const openSretModal = (existing = null) => {
-    if (!sales.length) return Utils.toast('No sales invoices available', 'error');
-    const selectedId = existing?.refDocId || sales[sales.length - 1].id;
-    Utils.openModal(existing ? `Edit Return: ${existing.returnNo}` : 'Create Sales Return (Credit Note)', `
-      <form id="f-sret" class="space-y-3" novalidate>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div><label class="text-xs font-semibold">Date</label><input id="sr-date" type="date" class="input-field text-xs" value="${existing?.date || Utils.today()}"></div>
-          <div><label class="text-xs font-semibold">Ref Invoice</label><select id="sr-doc" class="input-field text-xs" ${existing ? 'disabled' : ''}>${sales.slice().reverse().map(s => `<option value="${s.id}" ${s.id === selectedId ? 'selected' : ''}>${s.invoiceNo} — ${s.customerName}</option>`).join('')}</select></div>
-          <div><label class="text-xs font-semibold">Restock WH</label><select id="sr-wh" class="input-field text-xs">${warehouses.map(w => `<option value="${w.id}" ${w.id === existing?.warehouseId ? 'selected' : ''}>${w.name}</option>`).join('')}</select></div>
-        </div>
-        <div class="border rounded-xl overflow-x-auto max-h-56"><table class="w-full text-xs text-left"><thead class="bg-slate-50 border-b"><tr><th class="p-2">Item</th><th class="p-2 text-right">Delivered</th><th class="p-2 text-right">Rate</th><th class="p-2 text-center">Return Qty</th><th class="p-2 text-right">Credit</th></tr></thead><tbody id="sr-items" class="divide-y"></tbody></table></div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div><label class="text-xs font-semibold">Settlement</label><select id="sr-meth" class="input-field text-xs"><option value="Deduct Credit Due" ${existing?.refundMethod === 'Deduct Credit Due' ? 'selected' : ''}>Deduct A/R Due</option><option value="Cash Refund" ${existing?.refundMethod === 'Cash Refund' ? 'selected' : ''}>Cash Refund</option><option value="Bank/Wallet Refund" ${existing?.refundMethod === 'Bank/Wallet Refund' ? 'selected' : ''}>Bank / Wallet Refund</option></select></div>
-          <div><label class="text-xs font-semibold">Reason *</label><textarea id="sr-reason" rows="2" class="input-field text-xs">${existing?.reason || ''}</textarea></div>
-        </div>
-        <div class="flex justify-between items-center pt-2 border-t">
-          <div class="font-bold text-sm">Credit Total: <span id="sr-tot" class="text-rose-600">0</span></div>
-          <div class="flex gap-2">
-            <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
-            <button type="submit" class="btn-primary">Save Credit Note</button>
-          </div>
-        </div>
-      </form>`, 'xl');
-    const draw = () => {
-      const sale = sales.find(s => s.id === document.getElementById('sr-doc').value), tbody = document.getElementById('sr-items');
-      tbody.innerHTML = (sale?.items || []).map((i, idx) => {
-        const maxQ = i.deliveredQty !== undefined ? Number(i.deliveredQty) : Number(i.qty || 0);
-        const netRate = i.qty > 0 ? ((Number(i.qty) * Number(i.price)) - Number(i.discAmt || 0)) / Number(i.qty) : Number(i.price);
-        const prev = existing?.items?.find(x => x.productId === i.productId)?.qty || 0;
-        return `<tr><td class="p-2 font-semibold">${i.name}</td><td class="p-2 text-right">${maxQ}</td><td class="p-2 text-right">${Utils.formatMoney(netRate)}</td><td class="p-2"><input type="number" min="0" max="${maxQ}" value="${prev}" data-sri="${idx}" data-srr="${netRate}" class="input-field line-qty-input text-xs py-1 mx-auto"></td><td class="p-2 text-right font-bold" id="sr-lt-${idx}">${Utils.formatMoney(prev * netRate)}</td></tr>`;
-      }).join('');
-      const calc = () => { let s = 0; tbody.querySelectorAll('[data-sri]').forEach(el => { const v = (Number(el.value) || 0) * Number(el.dataset.srr); s += v; const c = document.getElementById(`sr-lt-${el.dataset.sri}`); if (c) c.textContent = Utils.formatMoney(v); }); document.getElementById('sr-tot').textContent = Utils.formatMoney(s); };
-      tbody.querySelectorAll('[data-sri]').forEach(el => el.oninput = calc); calc();
-    };
-    document.getElementById('sr-doc').onchange = draw; draw();
-    document.getElementById('f-sret').onsubmit = async (e) => {
-      e.preventDefault();
-      try {
-        const sale = sales.find(s => s.id === document.getElementById('sr-doc').value), whId = document.getElementById('sr-wh').value, wh = warehouses.find(w => w.id === whId), date = document.getElementById('sr-date').value || Utils.today(), method = document.getElementById('sr-meth').value, reason = document.getElementById('sr-reason').value.trim();
-        if (!reason) return Utils.toast('Enter return reason', 'error');
-        const retItems = []; let totalAmount = 0;
-        document.querySelectorAll('[data-sri]').forEach(el => { const qty = Number(el.value || 0); if (qty > 0) { const orig = sale.items[el.dataset.sri], rate = Number(el.dataset.srr); retItems.push({ productId: orig.productId, name: orig.name, warehouseId: whId, qty, deliveredQty: qty, unitRate: rate, cost: Number(orig.cost || 0) }); totalAmount += qty * rate; } });
-        if (!retItems.length) return Utils.toast('Enter return qty', 'error');
-        if (existing) await reverseSaleReturn(existing);
-        const returnNo = existing?.returnNo || Utils.genDocNo('CN');
-        await adjustStock(retItems, 1);
-        for (const ri of retItems) {
-          await FIFO.addLayer({ productId: ri.productId, warehouseId: whId, qty: ri.qty, unitCost: ri.cost, date, refNo: returnNo, source: 'SALE_RETURN' });
-          const pObj = products.find(p => p.id === ri.productId);
-          await WMSEngine.logMovement({
-            type: 'IN', date, warehouseId: whId, warehouseName: wh?.name || whId,
-            product: pObj || { id: ri.productId, name: ri.name }, qty: ri.qty,
-            refType: 'RETURN', refDocNo: `${returnNo} (${sale.invoiceNo})`, note: reason
-          });
-        }
-        if (method === 'Deduct Credit Due') { sale.dueAmount = Math.max(0, Number(sale.dueAmount || 0) - totalAmount); sale.paymentStatus = sale.dueAmount <= 0 ? 'Paid' : 'Partial'; await DB.save('sales', sale); }
-        else await DB.save('payments', { date, refNo: returnNo, partyName: `${sale.customerName} (Return)`, direction: 'OUT', method, amount: totalAmount });
-        await DB.save('returns', { ...(existing || {}), returnNo, date, type: 'SALE_RETURN', refDocId: sale.id, refDocNo: sale.invoiceNo, partyName: sale.customerName, warehouseId: whId, refundMethod: method, reason, items: retItems, totalAmount });
-        Utils.closeModal(); Utils.toast(`Credit Note ${returnNo} saved & synced to WMS!`);
-        await window.ERP?.refreshWmsBadges?.();
-        renderSalesReturns(container);
-      } catch (err) { Utils.toast(`Save failed: ${err.message}`, 'error'); }
-    };
-  };
-
-  const renderSrRow = (r) => `<tr><td class="p-3 font-mono font-bold">${r.returnNo}</td><td class="p-3">${r.date}</td><td class="p-3 font-mono">${r.refDocNo}</td><td class="p-3 font-semibold">${r.partyName}</td><td class="p-3">${r.refundMethod}</td><td class="p-3 text-right font-bold text-rose-600" data-sort="${r.totalAmount || 0}">${Utils.formatMoney(r.totalAmount)}</td><td class="p-3 text-right whitespace-nowrap space-x-1"><button data-pr-sr="${r.id}" class="btn-secondary text-[11px] py-1 px-2"><i class="fa-solid fa-print"></i></button>${canMod() ? `<button data-ed-sr="${r.id}" class="text-blue-600 font-semibold px-1">Edit</button><button data-dl-sr="${r.id}" class="text-rose-600 px-1">Delete</button>` : ''}</td></tr>`;
-
-  const drawList = () => {
-    const q = document.getElementById('sr-search').value.trim().toLowerCase();
-    const list = saleReturns.filter(r => !q || `${r.returnNo} ${r.refDocNo} ${r.partyName}`.toLowerCase().includes(q)).slice().reverse();
-    const tbody = document.getElementById('sr-tbody');
-    const pager = document.getElementById('sr-pager');
-    const res = Utils.paginateTable({
-      rows: list,
-      page: curPage,
-      pageSize: 50,
-      tbodyEl: tbody,
-      pagerEl: pager,
-      renderRow: renderSrRow,
-      emptyHtml: `<tr><td colspan="7" class="p-8 text-center text-slate-400">No sales returns recorded.</td></tr>`,
-      onPageChange: (nextPg) => { curPage = nextPg; drawList(); }
-    });
-    curPage = res.page;
-
-    tbody.querySelectorAll('[data-ed-sr]').forEach(b => b.onclick = () => openSretModal(saleReturns.find(x => x.id === b.dataset.edSr)));
-    tbody.querySelectorAll('[data-dl-sr]').forEach(b => b.onclick = async () => { const r = saleReturns.find(x => x.id === b.dataset.dlSr); if (r && confirm(`Delete ${r.returnNo}?`)) { await reverseSaleReturn(r); await DB.remove('returns', r.id); await window.ERP?.refreshWmsBadges?.(); renderSalesReturns(container); } });
-    tbody.querySelectorAll('[data-pr-sr]').forEach(b => b.onclick = () => {
-      const r = saleReturns.find(x => x.id === b.dataset.prSr);
-      Utils.printDocument({ title: 'CREDIT NOTE', docNo: r.returnNo, date: r.date, statusBadge: 'PROCESSED', partyTitle: 'Customer', partyName: r.partyName, partyMeta: `Ref: ${r.refDocNo}<br/>${Utils.nl2br(r.reason)}`, bodyHTML: `<table><thead><tr><th>Item</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Rate</th><th style="text-align:right;">Credit</th></tr></thead><tbody>${(r.items || []).map(i => `<tr><td>${i.name}</td><td style="text-align:right;">${i.qty}</td><td style="text-align:right;">${Utils.formatMoney(i.unitRate)}</td><td style="text-align:right;font-weight:700;">${Utils.formatMoney(i.qty * i.unitRate)}</td></tr>`).join('')}</tbody></table>`, totalsHTML: `<div style="font-size:15px;font-weight:800;">TOTAL CREDIT: ${Utils.formatMoney(r.totalAmount)}</div>`, settings, forceA4: true });
-    });
-    Utils.enableTableSort?.(container);
-  };
-  document.getElementById('sr-search').oninput = Utils.debounce(() => { curPage = 1; drawList(); }, 220);
-  document.getElementById('btn-new-sret').onclick = () => openSretModal();
-  document.getElementById('btn-exp-sret').onclick = () => ExcelTool.exportJSON(saleReturns, `Sales_Returns_${Utils.today()}.xlsx`, 'SalesReturns');
-  drawList();
-}
-// === END OF sales.js ===
+    const q = existing || {
+      date: Utils.today(), validUntil: Utils.addDays(Utils.today(), 14),
+      customerId: customers[0]?.id || '', priceTierId: initTier?.id || '',
+      taxTierId: defTax?.id || '', voucherDiscVal: 0, voucherDiscType: 'amt',
+      note: preloadedNote,
+      items: preloadedItems || [{ productId: '', qty: 1, price: 0, cost: 0, discVal: 0, discType: 'amt'
