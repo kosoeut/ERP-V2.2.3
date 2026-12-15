@@ -20,12 +20,54 @@
   .print-thermal table { width: 100%; border-collapse: collapse; margin-top: 6px; }
   .print-thermal th, .print-thermal td { padding: 3px 0; border-bottom: 1px dashed #64748b; }
 
-  /* Modernized Enterprise A4 Document */
-  .print-a4 { width: 100%; padding: 4mm; }
-  .print-a4 table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-  .print-a4 th { background: #0f172a !important; color: #ffffff !important; padding: 7px 9px; font-weight: 600; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
-  .print-a4 td { border-bottom: 1px solid #e2e8f0; padding: 7px 9px; vertical-align: top; }
-  .print-a4 tbody tr:nth-child(even) { background: #f8fafc !important; }
+  /* Clean Editorial Borderless A4 Document */
+  .print-a4 {
+    width: 100%;
+    padding: 4mm;
+    color: #0f172a;
+    font-variant-numeric: tabular-nums;
+  }
+  .print-a4 table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 12px;
+    border: none !important;
+  }
+  .print-a4 thead th {
+    background: transparent !important;
+    color: var(--print-accent, #1e40af) !important;
+    border-top: none !important;
+    border-left: none !important;
+    border-right: none !important;
+    border-bottom: 2px solid var(--print-accent, #1e40af) !important;
+    padding: 8px 6px;
+    font-weight: 700;
+    text-align: left;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  .print-a4 tbody td {
+    background: transparent !important;
+    border-top: none !important;
+    border-left: none !important;
+    border-right: none !important;
+    border-bottom: 1px solid #e2e8f0 !important;
+    padding: 9px 6px;
+    vertical-align: top;
+    line-height: 1.45;
+  }
+  .print-a4 tbody tr:last-child td {
+    border-bottom: 1.5px solid #cbd5e1 !important;
+  }
+  .print-a4 thead th:first-child,
+  .print-a4 tbody td:first-child {
+    padding-left: 2px;
+  }
+  .print-a4 thead th:last-child,
+  .print-a4 tbody td:last-child {
+    padding-right: 2px;
+  }
 
   /* DHL-Style Professional Logistics Waybill */
   .dhl-waybill {
