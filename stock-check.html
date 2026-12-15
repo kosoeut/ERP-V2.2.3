@@ -130,8 +130,18 @@
     let html5Qr = null;
     let deferredInstallPrompt = null;
 
+    function normalizeImageUrl(rawUrl) {
+      const u = String(rawUrl || '').trim();
+      if (!u) return '';
+      const m1 = u.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+      if (m1?.[1]) return `https://drive.google.com/thumbnail?id=${m1[1]}&sz=w1000`;
+      const m2 = u.match(/drive\.google\.com\/(?:open|uc)\?.*[?&]id=([a-zA-Z0-9_-]+)/);
+      if (m2?.[1]) return `https://drive.google.com/thumbnail?id=${m2[1]}&sz=w1000`;
+      return u;
+    }
+
     const getProdPhoto = (p) =>
-      String(p?.imageUrl || p?.photoUrl || p?.photo || p?.image || p?.imgUrl || p?.thumbnail || '').trim();
+      normalizeImageUrl(p?.imageUrl || p?.photoUrl || p?.photo || p?.image || p?.imgUrl || p?.thumbnail || '');
 
     const isStandalonePWA = () =>
       window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
@@ -170,7 +180,6 @@
       Utils.toast('Quick Stock Checker installed!');
     });
 
-    // Clear both DB cache and any localStorage cache keys to guarantee fresh cloud read
     async function purgeLocalCaches() {
       try { await DB.clearCache?.(); } catch (_) {}
       try {
@@ -195,7 +204,6 @@
       try {
         await purgeLocalCaches();
 
-        // Force fresh read from Firestore (pass true in case DB.getAll accepts forceRefresh)
         const [prods, allWhs, bins, sets, sales, purchases] = await Promise.all([
           DB.getAll('products', true),
           DB.getAll('warehouses', true),
@@ -216,8 +224,9 @@
         if (settings.companyName) {
           document.getElementById('hero-company').textContent = settings.companyName;
         }
-        if (settings.logoUrl) {
-          document.getElementById('hero-logo').innerHTML = `<img src="${settings.logoUrl}" alt="Logo" class="w-full h-full object-contain" />`;
+        const logoSrc = normalizeImageUrl(settings.logoUrl);
+        if (logoSrc) {
+          document.getElementById('hero-logo').innerHTML = `<img src="${logoSrc}" alt="Logo" class="w-full h-full object-contain" />`;
         }
 
         matrix = StockControl.buildInventoryMatrix(allProducts, sales, purchases, warehouses);
@@ -315,9 +324,9 @@
 
           <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
             <!-- Product Photo -->
-            <div class="bg-slate-50 border-b border-slate-100 flex items-center justify-center p-5 relative">
+            <div id="detail-photo-box" class="bg-slate-50 border-b border-slate-100 flex items-center justify-center p-5 relative">
               ${photo
-                ? `<img id="detail-prod-photo" src="${photo}" alt="${p.name}" class="max-h-60 w-auto rounded-2xl object-contain shadow-sm cursor-zoom-in bg-white" />
+                ? `<img id="detail-prod-photo" src="${photo.replace(/"/g, '&quot;')}" alt="${(p.name || '').replace(/"/g, '&quot;')}" class="max-h-60 w-auto rounded-2xl object-contain shadow-sm cursor-zoom-in bg-white" />
                    <span class="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-black/55 text-white text-[10px] font-semibold"><i class="fa-solid fa-magnifying-glass-plus mr-1"></i>Tap photo</span>`
                 : `<div class="w-24 h-24 rounded-2xl bg-slate-200/70 flex flex-col items-center justify-center text-slate-400">
                      <i class="fa-solid fa-image text-3xl"></i>
@@ -392,6 +401,12 @@
 
       const photoEl = document.getElementById('detail-prod-photo');
       if (photoEl) {
+        photoEl.onerror = () => {
+          const box = document.getElementById('detail-photo-box');
+          if (box) {
+            box.innerHTML = `<div class="w-24 h-24 rounded-2xl bg-slate-200/70 flex flex-col items-center justify-center text-slate-400"><i class="fa-solid fa-image text-3xl"></i><span class="text-[10px] mt-1 font-semibold">Photo Unavailable</span></div>`;
+          }
+        };
         photoEl.onclick = () => {
           document.getElementById('photo-zoom-img').src = photo;
           const pm = document.getElementById('photo-modal');
@@ -422,7 +437,6 @@
         return renderItemDetailCard(stage, selectedProduct, q.length > 0);
       }
 
-      // Exact match on barcode or SKU -> open detail immediately
       const exactHit = allProducts.find(p =>
         String(p.barcode || '').trim().toLowerCase() === q ||
         String(p.sku || '').trim().toLowerCase() === q
@@ -431,13 +445,14 @@
         return renderItemDetailCard(stage, exactHit, false);
       }
 
+      const tokens = q.split(/\s+/).filter(Boolean);
       const matches = allProducts.filter(p => {
         const binCodes = [];
         warehouses.forEach(wh => {
           WMSEngine.getProductBinBreakdown(p, wh.id, allBins).entries.forEach(e => binCodes.push(e.binCode));
         });
         const hay = `${p.name || ''} ${p.sku || ''} ${p.barcode || ''} ${p.category || ''} ${binCodes.join(' ')}`.toLowerCase();
-        return hay.includes(q);
+        return tokens.every(tok => hay.includes(tok));
       });
 
       if (!matches.length) {
@@ -471,7 +486,7 @@
             return `
               <div data-pick-id="${p.id}" class="bg-white rounded-2xl border border-slate-200 p-3 flex items-center gap-3.5 shadow-xs cursor-pointer hover:border-blue-400 active:scale-[0.99] transition">
                 <div class="w-14 h-14 rounded-xl bg-slate-100 border flex items-center justify-center overflow-hidden shrink-0">
-                  ${photo ? `<img src="${photo}" class="w-full h-full object-cover" loading="lazy" />` : `<i class="fa-solid fa-box text-slate-300 text-xl"></i>`}
+                  ${photo ? `<img src="${photo.replace(/"/g, '&quot;')}" class="w-full h-full object-cover" loading="lazy" onerror="this.style.display='none'" />` : `<i class="fa-solid fa-box text-slate-300 text-xl"></i>`}
                 </div>
                 <div class="flex-1 min-w-0">
                   <div class="font-bold text-slate-900 text-sm truncate">${p.name}</div>
@@ -547,7 +562,6 @@
       }
     }
 
-    // Wire UI
     const searchInp = document.getElementById('qsc-search');
     const clearBtn = document.getElementById('qsc-clear');
 
@@ -578,7 +592,6 @@
       }
     };
 
-    // Auto re-sync when returning to the mobile app after >15s
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && Date.now() - lastSyncMs > 15000) {
         syncFromCloud(false);
@@ -596,3 +609,4 @@
   </script>
 </body>
 </html>
+<!-- === END OF stock-check.html === -->
