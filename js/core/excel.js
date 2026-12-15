@@ -22,13 +22,24 @@ const PRESET_FIELDS = {
     'Name', 'Email', 'Phone', 'Tier', 'Department', 'CommissionPct'
   ],
   categories: [
-    'Layer1', 'Layer2', 'Layer3', 'Name', 'Layer'
+    'Layer1', 'Layer2', 'Layer3'
+  ],
+  warehouses: [
+    'Code', 'Name', 'Location', 'Phone'
+  ],
+  expenses: [
+    'Date', 'Category', 'Amount', 'PaymentMethod', 'Note'
   ],
   generic: [
     'Code', 'Name', 'SKU', 'ProductName', 'Qty', 'Price', 'Cost',
     'Date', 'Phone', 'Email', 'Address', 'Warehouse', 'Customer', 'Supplier', 'Note'
   ]
 };
+
+const NUMERIC_FIELDS = new Set([
+  'Cost', 'Price', 'Qty', 'Stock', 'ReorderLevel',
+  'CreditLimit', 'PointsBalance', 'CommissionPct', 'Amount', 'Layer'
+]);
 
 const ALIAS_MAP = {
   sku: 'SKU', itemcode: 'SKU', productcode: 'SKU', partno: 'SKU',
@@ -37,7 +48,7 @@ const ALIAS_MAP = {
   barcode: 'Barcode', qr: 'Barcode', qrcode: 'Barcode', ean: 'Barcode',
   category: 'Category', cat: 'Category', group: 'Category',
   unit: 'Unit', uom: 'Unit',
-  cost: 'Cost', unitcost: 'Cost', purchaseprice: 'Cost', buyprice: 'Cost',
+  cost: 'Cost', unitcost: 'Cost', costprice: 'Cost', purchaseprice: 'Cost', buyprice: 'Cost',
   price: 'Price', unitprice: 'Price', sellingprice: 'Price', saleprice: 'Price',
   qty: 'Qty', quantity: 'Qty', count: 'Qty',
   stock: 'Stock', onhand: 'Stock', openingstock: 'Stock', balance: 'Stock',
@@ -55,24 +66,85 @@ const ALIAS_MAP = {
   tier: 'Tier', role: 'Tier', pricetier: 'PriceTier',
   department: 'Department', dept: 'Department',
   commission: 'CommissionPct', commissionpct: 'CommissionPct',
-  creditlimit: 'CreditLimit', membercode: 'MemberCode', points: 'PointsBalance',
-  layer1: 'Layer1', layer2: 'Layer2', layer3: 'Layer3', layer: 'Layer'
+  creditlimit: 'CreditLimit', membercode: 'MemberCode', points: 'PointsBalance', pointsbalance: 'PointsBalance',
+  layer1: 'Layer1', layer2: 'Layer2', layer3: 'Layer3', layer: 'Layer',
+  amount: 'Amount', paymentmethod: 'PaymentMethod'
+};
+
+// Cross-field fallback groups so any module reading r.name / r.Name / r.SellingPrice gets the mapped value
+const READ_FALLBACKS = {
+  name: ['Name', 'ProductName'],
+  productname: ['ProductName', 'Name'],
+  sku: ['SKU', 'Code'],
+  code: ['Code', 'SKU'],
+  price: ['Price', 'SellingPrice'],
+  sellingprice: ['Price'],
+  unitprice: ['Price'],
+  cost: ['Cost', 'CostPrice'],
+  costprice: ['Cost'],
+  unitcost: ['Cost'],
+  stock: ['Stock', 'Qty'],
+  openingstock: ['Stock', 'Qty'],
+  qty: ['Qty', 'Stock'],
+  reorderlevel: ['ReorderLevel', 'MinStock'],
+  minstock: ['ReorderLevel'],
+  warehouse: ['Warehouse', 'Location'],
+  location: ['Location', 'Warehouse', 'Address'],
+  note: ['Note', 'Description']
 };
 
 function normKey(str) {
   return String(str || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-function detectPresetKey() {
-  const title = (document.getElementById('page-title')?.textContent || '').toLowerCase();
-  if (title.includes('product')) return 'products';
-  if (title.includes('customer') || title.includes('member')) return 'customers';
-  if (title.includes('supplier')) return 'suppliers';
-  if (title.includes('purchase')) return 'purchases';
-  if (title.includes('sale')) return 'sales';
-  if (title.includes('user')) return 'users';
-  if (title.includes('categor')) return 'categories';
+function detectPresetKey(hint = '') {
+  const combined = `${hint || ''} ${document.getElementById('page-title')?.textContent || ''}`.toLowerCase();
+  if (combined.includes('product') || combined.includes('stock') || combined.includes('inventory')) return 'products';
+  if (combined.includes('customer') || combined.includes('member')) return 'customers';
+  if (combined.includes('supplier')) return 'suppliers';
+  if (combined.includes('purchase') || combined.includes('po_')) return 'purchases';
+  if (combined.includes('sale') || combined.includes('so_')) return 'sales';
+  if (combined.includes('user') || combined.includes('employee')) return 'users';
+  if (combined.includes('categor')) return 'categories';
+  if (combined.includes('warehouse')) return 'warehouses';
+  if (combined.includes('expense')) return 'expenses';
   return 'generic';
+}
+
+function cleanValue(targetKey, val) {
+  if (val === null || val === undefined) return '';
+  if (NUMERIC_FIELDS.has(targetKey)) {
+    if (typeof val === 'number') return val;
+    const stripped = String(val).replace(/,/g, '').trim();
+    if (stripped !== '' && !Number.isNaN(Number(stripped))) return Number(stripped);
+    return stripped;
+  }
+  return typeof val === 'string' ? val.trim() : val;
+}
+
+function wrapSmartRow(rawObj) {
+  const normIndex = {};
+  for (const k of Object.keys(rawObj)) {
+    normIndex[normKey(k)] = k;
+  }
+  return new Proxy(rawObj, {
+    get(target, prop, receiver) {
+      if (typeof prop !== 'string' || prop in target) {
+        return Reflect.get(target, prop, receiver);
+      }
+      const nk = normKey(prop);
+      if (normIndex[nk]) return target[normIndex[nk]];
+      const alts = READ_FALLBACKS[nk];
+      if (alts) {
+        for (const alt of alts) {
+          if (alt in target && target[alt] !== '') return target[alt];
+          const altNk = normKey(alt);
+          if (normIndex[altNk] && target[normIndex[altNk]] !== '') return target[normIndex[altNk]];
+        }
+      }
+      return undefined;
+    }
+  });
 }
 
 function flattenRowForExport(row) {
@@ -91,8 +163,8 @@ function flattenRowForExport(row) {
   return out;
 }
 
-function exportCsvFallback(rows, filename) {
-  const keys = [...new Set(rows.flatMap(r => Object.keys(r)))];
+function exportCsvFallback(rows, filename, headerOverride = null) {
+  const keys = headerOverride || [...new Set(rows.flatMap(r => Object.keys(r)))];
   const esc = (val) => {
     const s = String(val ?? '');
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -159,23 +231,46 @@ function autoMatchTarget(excelHeader, targetFields) {
 }
 
 export const ExcelTool = {
+  exportTemplate(presetKey = '', filename = '') {
+    const key = presetKey || detectPresetKey(filename);
+    const headers = PRESET_FIELDS[key] || PRESET_FIELDS.generic;
+    const safeName = filename || `Template_${key}_${Utils.today()}.xlsx`;
+
+    if (window.XLSX && window.XLSX.utils) {
+      const ws = window.XLSX.utils.aoa_to_sheet([headers]);
+      ws['!cols'] = headers.map(h => ({ wch: Math.max(15, h.length + 4) }));
+      const wb = window.XLSX.utils.book_new();
+      window.XLSX.utils.book_append_sheet(wb, ws, key.slice(0, 31));
+      window.XLSX.writeFile(wb, safeName);
+      Utils.toast(`ဒေတာမရှိသေး၍ ${key.toUpperCase()} Column Template (${safeName}) ထုတ်ပေးလိုက်ပါပြီ။`, 'info');
+    } else {
+      exportCsvFallback([], safeName, headers);
+      Utils.toast(`CSV Column Template (${safeName}) ထုတ်ပေးလိုက်ပါပြီ။`, 'info');
+    }
+  },
+
   exportJSON(data = [], filename = 'export.xlsx', sheetName = 'Data') {
     try {
-      if (!Array.isArray(data) || !data.length) {
-        return Utils.toast('Export ထုတ်ရန် ဒေတာ မရှိသေးပါ။', 'warning');
-      }
-      const flat = data.map(flattenRowForExport);
       const safeName = filename || `Export_${Utils.today()}.xlsx`;
 
+      // If no records exist yet, export an Excel template with matching column headers
+      if (!Array.isArray(data) || !data.length) {
+        const preset = detectPresetKey(`${sheetName} ${safeName}`);
+        return this.exportTemplate(preset, safeName);
+      }
+
+      const flat = data.map(flattenRowForExport);
       if (window.XLSX && window.XLSX.utils) {
         const ws = window.XLSX.utils.json_to_sheet(flat);
+        const cols = Object.keys(flat[0] || {});
+        ws['!cols'] = cols.map(h => ({ wch: Math.max(14, h.length + 4) }));
         const wb = window.XLSX.utils.book_new();
         window.XLSX.utils.book_append_sheet(wb, ws, String(sheetName || 'Data').slice(0, 31));
         window.XLSX.writeFile(wb, safeName);
         Utils.toast(`Exported ${flat.length} row(s) to ${safeName}`);
       } else {
         exportCsvFallback(flat, safeName);
-        Utils.toast(`SheetJS မရှိ၍ CSV ဖိုင်အဖြစ် Export ထုတ်ပေးလိုက်ပါသည် (${flat.length} rows)`, 'info');
+        Utils.toast(`CSV ဖိုင်အဖြစ် Export ထုတ်ပေးလိုက်ပါသည် (${flat.length} rows)`, 'info');
       }
     } catch (err) {
       console.error('Excel export error:', err);
@@ -185,7 +280,6 @@ export const ExcelTool = {
 
   importFile(file, onMappedRows, options = {}) {
     if (!file) return;
-    // Allow re-selecting the same file next time
     document.querySelectorAll('input[type="file"]').forEach(inp => {
       if (inp.files?.[0] === file) {
         setTimeout(() => { try { inp.value = ''; } catch (_) {} }, 100);
@@ -207,10 +301,9 @@ export const ExcelTool = {
           if (!firstSheet) return Utils.toast('Excel ဖိုင်ထဲတွင် Sheet မတွေ့ပါ။', 'error');
           rawRows = window.XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { defval: '' });
         } else {
-          return Utils.toast('Excel (.xlsx) ဖတ်ရန် SheetJS library မရှိပါ။ CSV ဖိုင်အဖြစ် ပြောင်းတင်ပါ သို့မဟုတ် index.html တွင် xlsx.full.min.js ထည့်ပါ။', 'error');
+          return Utils.toast('Excel (.xlsx) ဖတ်ရန် SheetJS library မရှိပါ။ CSV ဖိုင်အဖြစ် ပြောင်းတင်ပါ။', 'error');
         }
 
-        // Remove completely empty rows
         rawRows = rawRows.filter(r => Object.values(r).some(v => String(v ?? '').trim() !== ''));
         if (!rawRows.length) {
           return Utils.toast('ဖိုင်ထဲတွင် Import လုပ်စရာ ဒေတာအတန်း မတွေ့ပါ။', 'error');
@@ -229,7 +322,7 @@ export const ExcelTool = {
 
   openMappingModal(rawRows, fileName, onMappedRows, options = {}) {
     const excelHeaders = [...new Set(rawRows.flatMap(r => Object.keys(r)))];
-    let presetKey = options.preset || detectPresetKey();
+    let presetKey = options.preset || detectPresetKey(fileName);
 
     const getTargets = () => {
       const base = options.targetFields || PRESET_FIELDS[presetKey] || PRESET_FIELDS.generic;
@@ -247,9 +340,9 @@ export const ExcelTool = {
               <div class="font-bold text-blue-900"><i class="fa-solid fa-file-excel text-emerald-600 mr-1.5"></i>${fileName}</div>
               <div class="text-[11px] text-blue-700 mt-0.5">တွေ့ရှိသည့် အတန်း: <strong>${rawRows.length} rows</strong> • Column: <strong>${excelHeaders.length} ခု</strong></div>
             </div>
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
               <label class="font-semibold text-blue-900">Import Type:</label>
-              <select id="xls-preset-sel" class="input-field text-xs py-1 w-36 bg-white">
+              <select id="xls-preset-sel" class="input-field text-xs py-1 w-32 bg-white">
                 <option value="products" ${presetKey === 'products' ? 'selected' : ''}>Products</option>
                 <option value="customers" ${presetKey === 'customers' ? 'selected' : ''}>Customers</option>
                 <option value="suppliers" ${presetKey === 'suppliers' ? 'selected' : ''}>Suppliers</option>
@@ -257,12 +350,15 @@ export const ExcelTool = {
                 <option value="purchases" ${presetKey === 'purchases' ? 'selected' : ''}>Purchase Orders</option>
                 <option value="users" ${presetKey === 'users' ? 'selected' : ''}>Users</option>
                 <option value="categories" ${presetKey === 'categories' ? 'selected' : ''}>Categories</option>
+                <option value="warehouses" ${presetKey === 'warehouses' ? 'selected' : ''}>Warehouses</option>
                 <option value="generic" ${presetKey === 'generic' ? 'selected' : ''}>Generic / Other</option>
               </select>
+              <button type="button" id="btn-xls-dl-tpl" class="btn-secondary text-[11px] py-1 px-2 bg-white">
+                <i class="fa-solid fa-download text-emerald-600"></i> Template
+              </button>
             </div>
           </div>
 
-          <!-- Column Heading Mapping Table -->
           <div class="border rounded-xl overflow-hidden">
             <div class="px-3 py-2 bg-slate-100 border-b font-bold text-slate-700">
               Column Heading Mapping (Excel ခေါင်းစဉ် → ERP Field တွဲချိတ်ပါ)
@@ -291,7 +387,6 @@ export const ExcelTool = {
             </div>
           </div>
 
-          <!-- First 3 Rows Preview -->
           <div class="border rounded-xl overflow-x-auto">
             <div class="px-3 py-1.5 bg-slate-50 border-b text-[11px] font-bold text-slate-600">Preview (ပထမ ၃ ကြောင်း)</div>
             <table class="w-full text-[11px] text-left">
@@ -322,6 +417,10 @@ export const ExcelTool = {
         mountModal();
       };
 
+      document.getElementById('btn-xls-dl-tpl').onclick = () => {
+        this.exportTemplate(presetKey);
+      };
+
       document.getElementById('btn-xls-confirm').onclick = async () => {
         const btn = document.getElementById('btn-xls-confirm');
         const mapping = {};
@@ -340,10 +439,9 @@ export const ExcelTool = {
         const mappedRows = rawRows.map(r => {
           const obj = {};
           for (const [origH, targetK] of Object.entries(mapping)) {
-            const val = r[origH];
-            obj[targetK] = typeof val === 'string' ? val.trim() : val;
+            obj[targetK] = cleanValue(targetK, r[origH]);
           }
-          return obj;
+          return wrapSmartRow(obj);
         });
 
         btn.disabled = true;
