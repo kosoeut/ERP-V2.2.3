@@ -1,4 +1,4 @@
-import { DB } from '../core/db.js';
+import { DB, DEFAULT_DOC_NO_CONFIG } from '../core/db.js';
 import { Auth } from '../core/auth.js';
 import { i18n } from '../core/i18n.js';
 import { Utils } from '../core/utils.js';
@@ -31,7 +31,7 @@ export async function renderSettings(container, initialTab = 'company') {
     DB.getAll('paymentTerms'), DB.getAll('customerTiers'), DB.getAll('promotions'),
     DB.getAll('warehouses'), DB.getAll('auditLogs')
   ]);
-  const s = settingsList[0] || { id: 'main', currencies: [], printConfig: {}, barcodeConfig: {} };
+  const s = settingsList[0] || { id: 'main', currencies: [], printConfig: {}, barcodeConfig: {}, docNoConfig: {} };
   if (!Array.isArray(s.currencies) || !s.currencies.length) {
     s.currencies = [
       { code: 'MMK', symbol: 'Ks', rate: 1 },
@@ -43,6 +43,7 @@ export async function renderSettings(container, initialTab = 'company') {
 
   const TABS = [
     { id: 'company', label: i18n.t('set_company') || 'Company', icon: 'fa-building' },
+    { id: 'doc_numbers', label: i18n.t('set_doc_numbers') || 'Document No.', icon: 'fa-hashtag' },
     { id: 'users', label: i18n.t('set_users') || 'Users', icon: 'fa-user-shield' },
     { id: 'telegram', label: i18n.t('set_telegram') || 'Telegram', icon: 'fa-paper-plane' },
     { id: 'categories', label: i18n.t('set_categories') || 'Categories', icon: 'fa-sitemap' },
@@ -143,6 +144,148 @@ export async function renderSettings(container, initialTab = 'company') {
         await Audit.log('COMPANY_UPDATED', 'settings', 'Updated company profile & logo');
         Utils.toast('Company profile & logo saved!');
       } catch (err) { Utils.toast('Save failed: ' + err.message, 'error'); }
+    };
+  }
+
+  // 1B. SEQUENTIAL DOCUMENT NUMBERING SETUP (PREFIX + RUNNING NO.)
+  else if (initialTab === 'doc_numbers') {
+    const docCfg = DB.getMergedDocNoConfig ? DB.getMergedDocNoConfig(s.docNoConfig || {}) : { ...DEFAULT_DOC_NO_CONFIG, ...(s.docNoConfig || {}) };
+    const docKeys = Object.keys(DEFAULT_DOC_NO_CONFIG);
+
+    panel.innerHTML = `
+      <form id="f-docno" class="card p-5 max-w-4xl space-y-4 text-xs">
+        <div class="flex flex-wrap justify-between items-start gap-3 border-b pb-3">
+          <div>
+            <h3 class="font-bold text-base"><i class="fa-solid fa-hashtag text-blue-600 mr-1.5"></i>Sequential Document Numbering Setup</h3>
+            <p class="text-slate-500 mt-0.5">Configure <strong>Prefix + Sequential No.</strong> (no dates) so missing vouchers can be spotted immediately.</p>
+          </div>
+          <button type="button" id="btn-docno-sync" class="btn-secondary text-xs text-indigo-700 border-indigo-200 bg-indigo-50/70">
+            <i class="fa-solid fa-arrows-rotate mr-1"></i>Sync Next No. from Existing Records
+          </button>
+        </div>
+
+        <div class="border rounded-xl overflow-x-auto">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-slate-50 border-b text-slate-600">
+              <tr>
+                <th class="p-3">Document Type</th>
+                <th class="p-3 w-36">Prefix</th>
+                <th class="p-3 w-32 text-center">Next Number</th>
+                <th class="p-3 w-28 text-center">Digits</th>
+                <th class="p-3 text-right">Next Preview</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y">
+              ${docKeys.map(k => {
+                const row = docCfg[k] || DEFAULT_DOC_NO_CONFIG[k];
+                const preview = `${row.prefix}${String(row.nextNo).padStart(row.digits, '0')}`;
+                return `
+                  <tr class="hover:bg-slate-50">
+                    <td class="p-2.5">
+                      <div class="font-bold text-slate-800">${row.label}</div>
+                      <div class="font-mono text-[10px] text-slate-400">Key: ${k}</div>
+                    </td>
+                    <td class="p-2.5">
+                      <input type="text" data-dn-prefix="${k}" class="input-field font-mono text-xs py-1 uppercase" value="${row.prefix}" placeholder="${k}-" />
+                    </td>
+                    <td class="p-2.5">
+                      <input type="number" min="1" step="1" data-dn-next="${k}" class="input-field font-mono text-xs py-1 text-center font-bold" value="${row.nextNo}" />
+                    </td>
+                    <td class="p-2.5">
+                      <select data-dn-digits="${k}" class="input-field text-xs py-1 text-center">
+                        ${[1, 3, 4, 5, 6].map(d => `<option value="${d}" ${Number(row.digits) === d ? 'selected' : ''}>${d} (${String(1).padStart(d, '0')})</option>`).join('')}
+                      </select>
+                    </td>
+                    <td class="p-2.5 text-right">
+                      <span id="dn-prev-${k}" class="badge bg-blue-50 text-blue-700 border border-blue-200 font-mono font-extrabold text-xs">${preview}</span>
+                    </td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          <button type="submit" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> Save Document No. Setup</button>
+        </div>
+      </form>
+    `;
+
+    const updatePreview = (k) => {
+      const p = document.querySelector(`[data-dn-prefix="${k}"]`)?.value ?? '';
+      const n = Math.max(1, Number(document.querySelector(`[data-dn-next="${k}"]`)?.value || 1));
+      const d = Math.max(1, Number(document.querySelector(`[data-dn-digits="${k}"]`)?.value || 4));
+      const el = document.getElementById(`dn-prev-${k}`);
+      if (el) el.textContent = `${p}${String(n).padStart(d, '0')}`;
+    };
+
+    docKeys.forEach(k => {
+      document.querySelector(`[data-dn-prefix="${k}"]`)?.addEventListener('input', () => updatePreview(k));
+      document.querySelector(`[data-dn-next="${k}"]`)?.addEventListener('input', () => updatePreview(k));
+      document.querySelector(`[data-dn-digits="${k}"]`)?.addEventListener('change', () => updatePreview(k));
+    });
+
+    document.getElementById('btn-docno-sync').onclick = async () => {
+      const [allSales, allQuotes, allPOs, allPicks, allDels, allRets, allTrfs, allAdjs, allProds] = await Promise.all([
+        DB.getAll('sales').catch(() => []),
+        DB.getAll('quotations').catch(() => []),
+        DB.getAll('purchases').catch(() => []),
+        DB.getAll('picklists').catch(() => []),
+        DB.getAll('deliveries').catch(() => []),
+        DB.getAll('returns').catch(() => []),
+        DB.getAll('transfers').catch(() => []),
+        DB.getAll('adjustments').catch(() => []),
+        DB.getAll('productions').catch(() => [])
+      ]);
+
+      const docStrings = [
+        ...allSales.map(x => x.invoiceNo),
+        ...allQuotes.map(x => x.quoteNo),
+        ...allPOs.map(x => x.poNo),
+        ...allPOs.flatMap(x => (x.receipts || []).map(r => r.grnNo)),
+        ...allPicks.map(x => x.pickNo),
+        ...allDels.map(x => x.deliveryNo),
+        ...allRets.map(x => x.returnNo),
+        ...allTrfs.map(x => x.transferNo),
+        ...allAdjs.map(x => x.adjNo),
+        ...allProds.map(x => x.batchNo)
+      ].filter(Boolean);
+
+      docKeys.forEach(k => {
+        const p = document.querySelector(`[data-dn-prefix="${k}"]`)?.value ?? '';
+        if (!p) return;
+        let maxNum = 0;
+        for (const str of docStrings) {
+          if (String(str).startsWith(p)) {
+            const tail = String(str).slice(p.length);
+            if (/^\d+$/.test(tail)) {
+              maxNum = Math.max(maxNum, Number(tail));
+            }
+          }
+        }
+        if (maxNum > 0) {
+          const inp = document.querySelector(`[data-dn-next="${k}"]`);
+          if (inp) inp.value = maxNum + 1;
+          updatePreview(k);
+        }
+      });
+      Utils.toast('Updated!');
+    };
+
+    document.getElementById('f-docno').onsubmit = async (e) => {
+      e.preventDefault();
+      const nextCfg = {};
+      docKeys.forEach(k => {
+        nextCfg[k] = {
+          label: DEFAULT_DOC_NO_CONFIG[k].label,
+          prefix: document.querySelector(`[data-dn-prefix="${k}"]`)?.value ?? `${k}-`,
+          nextNo: Math.max(1, Number(document.querySelector(`[data-dn-next="${k}"]`)?.value || 1)),
+          digits: Math.min(8, Math.max(1, Number(document.querySelector(`[data-dn-digits="${k}"]`)?.value || 4)))
+        };
+      });
+      await DB.persistDocNoConfig(nextCfg);
+      await Audit.log('DOCNO_CONFIG_UPDATED', 'settings', 'Updated sequential document numbering setup');
+      Utils.toast('Document No. setup saved!');
     };
   }
 
@@ -860,7 +1003,7 @@ export async function renderSettings(container, initialTab = 'company') {
     });
   }
 
-  // 11. DETAILED LETTERHEAD PRINT SETUP (DELIVERY NOTE VS WAYBILL + DIVIDER LINE + SIGNATURE SPACING)
+  // 11. DETAILED LETTERHEAD PRINT SETUP
   else if (initialTab === 'print') {
     const bc = BarcodeTool.defaultConfig(s.barcodeConfig || {});
     const lhMode = pc.letterheadMode || 'standard';
@@ -1007,11 +1150,11 @@ export async function renderSettings(container, initialTab = 'company') {
             <div><label class="font-semibold block mb-0.5">Left Margin (mm)</label><input id="bc-ml" type="number" min="0" max="40" step="0.5" class="input-field text-xs" value="${bc.pageMarginLeftMm}"></div>
             <div><label class="font-semibold block mb-0.5">Barcode Format</label>
               <select id="bc-fmt" class="input-field text-xs">
-  <option value="QR" ${bc.barcodeFormat === 'QR' ? 'selected' : ''}>QR Code (Phone Scan — Recommended)</option>
-  <option value="CODE128" ${bc.barcodeFormat === 'CODE128' ? 'selected' : ''}>CODE128 Barcode</option>
-  <option value="CODE39" ${bc.barcodeFormat === 'CODE39' ? 'selected' : ''}>CODE39 Barcode</option>
-  <option value="EAN13" ${bc.barcodeFormat === 'EAN13' ? 'selected' : ''}>EAN13 (13 digits)</option>
-</select>
+                <option value="QR" ${bc.barcodeFormat === 'QR' ? 'selected' : ''}>QR Code (Phone Scan — Recommended)</option>
+                <option value="CODE128" ${bc.barcodeFormat === 'CODE128' ? 'selected' : ''}>CODE128 Barcode</option>
+                <option value="CODE39" ${bc.barcodeFormat === 'CODE39' ? 'selected' : ''}>CODE39 Barcode</option>
+                <option value="EAN13" ${bc.barcodeFormat === 'EAN13' ? 'selected' : ''}>EAN13 (13 digits)</option>
+              </select>
             </div>
             <div><label class="font-semibold block mb-0.5">Bar Width (px)</label><input id="bc-bw" type="number" min="0.8" max="3" step="0.1" class="input-field text-xs" value="${bc.barWidth}"></div>
             <div><label class="font-semibold block mb-0.5">Barcode Height (px)</label><input id="bc-bh" type="number" min="16" max="80" class="input-field text-xs" value="${bc.barcodeHeightPx}"></div>
@@ -1136,7 +1279,7 @@ export async function renderSettings(container, initialTab = 'company') {
     };
 
     document.getElementById('btn-test-print').onclick = () => Utils.printDocument({
-      title: 'SAMPLE INVOICE', docNo: 'INV-PREVIEW-01', date: Utils.today(), dueDate: Utils.addDays(Utils.today(), 15), statusBadge: 'PAID',
+      title: 'SAMPLE INVOICE', docNo: 'INV-0001', date: Utils.today(), dueDate: Utils.addDays(Utils.today(), 15), statusBadge: 'PAID',
       partyTitle: 'Bill To', partyName: 'Sample Enterprise Co., Ltd', partyMeta: 'Yangon, Myanmar • 09-5551234',
       bodyHTML: `<table><thead><tr><th>Description</th><th>Qty</th><th style="text-align:right;">Total</th></tr></thead><tbody><tr><td>Premium Coffee Beans (1kg)</td><td>2</td><td style="text-align:right;">${Utils.formatMoney(70000)}</td></tr></tbody></table>`,
       totalsHTML: `<div>Subtotal: ${Utils.formatMoney(70000)}</div><div style="font-size:15px;font-weight:800;margin-top:4px;">TOTAL: ${Utils.formatMoney(70000)}</div>`,
@@ -1452,6 +1595,7 @@ function renderSimpleCrud(panel, { title, col, list, tab, container, columns, ro
 }
 
 export const renderCompanySettings = (c) => renderSettings(c, 'company');
+export const renderDocNumberSettings = (c) => renderSettings(c, 'doc_numbers');
 export const renderUsersTab = (c) => renderSettings(c, 'users');
 export const renderTelegramSettings = (c) => renderSettings(c, 'telegram');
 export const renderCategoriesSettings = (c) => renderSettings(c, 'categories');
