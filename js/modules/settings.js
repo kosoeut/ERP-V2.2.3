@@ -590,14 +590,100 @@ export async function renderSettings(container, initialTab = 'company') {
       ]
     });
   } else if (initialTab === 'tax') {
-    renderSimpleCrud(panel, {
-      title: 'Tax Tiers Setup', col: 'taxTiers', list: taxTiers, tab: 'tax', container,
-      columns: ['Tax Name', 'Rate %', 'Mode'],
-      rowFn: x => `<td class="p-3 font-semibold">${x.name}</td><td class="p-3 font-bold text-blue-600">${x.rate}%</td><td class="p-3">${x.inclusive ? 'Tax Inclusive' : 'Tax Exclusive'}</td>`,
-      fields: [
-        { id: 'name', label: 'Tax Tier Name', req: true },
-        { id: 'rate', label: 'Tax Rate %', type: 'number', def: 5, req: true }
-      ]
+    panel.innerHTML = `
+      <div class="flex flex-wrap gap-2 justify-between items-center mb-3">
+        <div>
+          <h3 class="font-bold text-sm">Tax Tiers Setup (Inclusive / Exclusive &amp; Default)</h3>
+          <p class="text-[11px] text-slate-400">Default Tax Tier will be auto-selected on new Sales &amp; Purchase Orders.</p>
+        </div>
+        <button id="tx-add" class="btn-primary text-xs"><i class="fa-solid fa-plus"></i> Add Tax Tier</button>
+      </div>
+      <div class="card overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-50 border-b text-slate-600">
+            <tr><th class="p-3">Tax Name</th><th class="p-3">Rate %</th><th class="p-3">Mode</th><th class="p-3">Default</th><th class="p-3 text-right">Actions</th></tr>
+          </thead>
+          <tbody class="divide-y">
+            ${taxTiers.map(x => `
+              <tr class="hover:bg-slate-50">
+                <td class="p-3 font-semibold">${x.name}</td>
+                <td class="p-3 font-bold text-blue-600">${x.rate}%</td>
+                <td class="p-3"><span class="badge ${x.inclusive ? 'bg-purple-100 text-purple-700' : 'bg-slate-100 text-slate-700'}">${x.inclusive ? 'Tax Inclusive' : 'Tax Exclusive'}</span></td>
+                <td class="p-3">${x.isDefault ? '<span class="badge bg-emerald-100 text-emerald-700 font-bold">Default ✓</span>' : `<button type="button" data-tx-def="${x.id}" class="text-indigo-600 font-semibold hover:underline">Set Default</button>`}</td>
+                <td class="p-3 text-right space-x-2 whitespace-nowrap">
+                  <button type="button" data-tx-ed="${x.id}" class="text-blue-600 font-semibold">Edit</button>
+                  <button type="button" data-tx-dl="${x.id}" class="text-rose-600">Delete</button>
+                </td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`;
+
+    const openTaxModal = (existing = null) => {
+      const t = existing || { name: '', rate: 5, inclusive: false, isDefault: !taxTiers.some(x => x.isDefault) };
+      Utils.openModal(existing ? `Edit Tax Tier: ${t.name}` : 'Add Tax Tier', `
+        <form id="f-tax-tier" class="space-y-3 text-xs">
+          <div><label class="font-semibold block mb-1">Tax Tier Name *</label><input id="tx-name" class="input-field" value="${t.name}" placeholder="e.g. Commercial Tax 5%" required></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="font-semibold block mb-1">Tax Rate % *</label><input id="tx-rate" type="number" min="0" max="100" step="any" class="input-field" value="${t.rate}" required></div>
+            <div><label class="font-semibold block mb-1">Calculation Mode</label>
+              <select id="tx-mode" class="input-field">
+                <option value="exclusive" ${!t.inclusive ? 'selected' : ''}>Tax Exclusive (Add on top)</option>
+                <option value="inclusive" ${t.inclusive ? 'selected' : ''}>Tax Inclusive (Included in price)</option>
+              </select>
+            </div>
+          </div>
+          <label class="flex items-center gap-2 font-semibold text-emerald-800 pt-1">
+            <input id="tx-def" type="checkbox" ${t.isDefault ? 'checked' : ''} /> Set as Default Tax Tier for new Orders
+          </label>
+          <div class="flex justify-end gap-2 pt-2 border-t">
+            <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">Cancel</button>
+            <button type="submit" class="btn-primary">Save Tax Tier</button>
+          </div>
+        </form>`, 'sm');
+
+      document.getElementById('f-tax-tier').onsubmit = async (e) => {
+        e.preventDefault();
+        const isDefault = document.getElementById('tx-def').checked;
+        if (isDefault) {
+          for (const other of taxTiers) {
+            if (other.id !== t.id && other.isDefault) {
+              await DB.save('taxTiers', { ...other, isDefault: false });
+            }
+          }
+        }
+        await DB.save('taxTiers', {
+          ...t,
+          name: document.getElementById('tx-name').value.trim(),
+          rate: Math.max(0, Number(document.getElementById('tx-rate').value || 0)),
+          inclusive: document.getElementById('tx-mode').value === 'inclusive',
+          isDefault
+        });
+        await Audit.log('TAX_TIER_SAVED', 'settings', document.getElementById('tx-name').value.trim());
+        Utils.closeModal();
+        Utils.toast('Tax Tier saved!');
+        renderSettings(container, 'tax');
+      };
+    };
+
+    document.getElementById('tx-add').onclick = () => openTaxModal();
+    panel.querySelectorAll('[data-tx-ed]').forEach(b => b.onclick = () => openTaxModal(taxTiers.find(x => x.id === b.dataset.txEd)));
+    panel.querySelectorAll('[data-tx-def]').forEach(b => b.onclick = async () => {
+      const targetId = b.dataset.txDef;
+      for (const x of taxTiers) {
+        const shouldDef = x.id === targetId;
+        if (Boolean(x.isDefault) !== shouldDef) {
+          await DB.save('taxTiers', { ...x, isDefault: shouldDef });
+        }
+      }
+      Utils.toast('Default Tax Tier updated!');
+      renderSettings(container, 'tax');
+    });
+    panel.querySelectorAll('[data-tx-dl]').forEach(b => b.onclick = async () => {
+      if (confirm('Delete this Tax Tier?')) {
+        await DB.remove('taxTiers', b.dataset.txDl);
+        renderSettings(container, 'tax');
+      }
     });
   } else if (initialTab === 'terms') {
     renderSimpleCrud(panel, {
