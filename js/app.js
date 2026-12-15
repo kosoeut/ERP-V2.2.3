@@ -695,12 +695,52 @@ function bindGlobalModalClose() {
   if (document.body.dataset.modalCloseBound) return;
   document.body.dataset.modalCloseBound = '1';
 
+  let pointerDownOverlay = null;
+
+  const isFormOverlay = (overlay) => !!overlay?.querySelector('form');
+  const clearDirty = (overlay) => { if (overlay) delete overlay.dataset.dirty; };
+  const confirmCloseIfDirty = (overlay) => {
+    if (overlay?.dataset?.dirty === '1') {
+      return confirm('မသိမ်းရသေးသည့် အချက်အလက်များ ရှိနေပါသည်။ ပိတ်လိုက်မှာ သေချာပါသလား?');
+    }
+    return true;
+  };
+
+  // Form ထဲ စာရိုက်/ပြောင်းလဲလိုက်တာနဲ့ dirty flag မှတ်ထားမည်
+  const markDirty = (e) => {
+    const overlay = findEnclosingOverlay(e.target);
+    if (overlay && isFormOverlay(overlay)) overlay.dataset.dirty = '1';
+  };
+  document.addEventListener('input', markDirty, true);
+  document.addEventListener('change', markDirty, true);
+
+  // Save (Submit) နှိပ်လိုက်ရင် dirty flag ကို ပြန်ဖြုတ်ပေးမည်
+  document.addEventListener('submit', (e) => {
+    clearDirty(findEnclosingOverlay(e.target));
+  }, true);
+
+  // Drag-out ကြောင့် မပိတ်စေရန် pointerdown စမှတ်ကို မှတ်ထားမည်
+  document.addEventListener('pointerdown', (e) => {
+    pointerDownOverlay = isTopLevelOverlay(e.target) ? e.target : null;
+  }, true);
+
   document.addEventListener('click', (e) => {
+    // 1. Backdrop (Modal အပြင်ဘက်) ကို နှိပ်မိခြင်း
     if (isTopLevelOverlay(e.target) && !e.target.classList.contains('hidden')) {
+      const clickedSameBackdrop = pointerDownOverlay === e.target;
+      pointerDownOverlay = null;
+      // Form ပါနေတဲ့ Modal (SO, PO စသည်) ဆိုရင် အပြင်ဘက်နှိပ်မိရုံနဲ့ လုံးဝမပိတ်ပါ
+      if (!clickedSameBackdrop || isFormOverlay(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      clearDirty(e.target);
       forceCloseModal(e.target);
       return;
     }
 
+    // 2. X သို့မဟုတ် Cancel ခလုတ်ကို နှိပ်ခြင်း
     const btn = e.target.closest('button, [data-close-modal]');
     if (!btn) return;
 
@@ -718,15 +758,25 @@ function bindGlobalModalClose() {
 
     if (isCloseBtn) {
       e.preventDefault();
+      if (!confirmCloseIfDirty(overlay)) {
+        e.stopImmediatePropagation();
+        e.stopPropagation();
+        return;
+      }
+      clearDirty(overlay);
       forceCloseModal(overlay);
     }
   }, true);
 
+  // 3. Escape ခလုတ်နှိပ်ခြင်း
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeMobileDrawer();
       document.querySelectorAll('.fixed.inset-0:not(.hidden)').forEach(m => {
-        if (isTopLevelOverlay(m)) forceCloseModal(m);
+        if (!isTopLevelOverlay(m)) return;
+        if (!confirmCloseIfDirty(m)) return;
+        clearDirty(m);
+        forceCloseModal(m);
       });
     }
   });
