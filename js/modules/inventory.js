@@ -60,7 +60,6 @@ function findProductByCode(products, code) {
   ) || null;
 }
 
-// Normalize old single-item & new multi-item transfer/adjustment records
 function getTransferItems(t) {
   if (Array.isArray(t.items) && t.items.length) return t.items;
   if (t.productId) return [{ productId: t.productId, productName: t.productName || '', qty: Number(t.qty || 0), fifoCost: t.fifoCost || 0, fifoBreakdown: t.fifoBreakdown || [] }];
@@ -106,6 +105,7 @@ async function openProductInspector(prodId) {
             <span class="font-mono text-xs font-bold text-blue-700">${p.sku}</span>
             <span class="badge bg-slate-200 text-slate-700"><i class="fa-solid fa-barcode mr-1"></i>${p.barcode || '-'}</span>
             ${p.type === 'bom' ? `<span class="badge bg-purple-100 text-purple-700">BOM Product</span>` : ''}
+            ${p.active === false ? `<span class="badge bg-rose-100 text-rose-700 font-bold">INACTIVE</span>` : `<span class="badge bg-emerald-100 text-emerald-700">Active</span>`}
           </div>
           <h3 class="text-lg font-extrabold text-slate-900 mt-0.5">${p.name}</h3>
           <div class="text-xs text-slate-500 mt-0.5">${p.category || 'Uncategorized'} • Unit: ${p.unit} • Min Alert: ${p.minStock}</div>
@@ -199,7 +199,7 @@ async function openProductInspector(prodId) {
 }
 
 /* =========================================================
-1. PRODUCTS SETUP (PAGINATED + DEBOUNCED SEARCH + 3-LAYER CATS + 1:1 EXCEL HEADERS)
+1. PRODUCTS SETUP (ACTIVE DEFAULT + ON-DEMAND INACTIVE + 1:1 EXCEL)
    ========================================================= */
 export async function renderProducts(container) {
   const [products, warehouses, tiers, categories, sales, purchases, settingsList] = await Promise.all([
@@ -211,6 +211,10 @@ export async function renderProducts(container) {
   const l1Cats = categories.filter(c => c.level === 1);
   const matrix = StockControl.buildInventoryMatrix(products, sales, purchases, warehouses);
 
+  const activeProducts = products.filter(p => p.active !== false);
+  const inactiveProducts = products.filter(p => p.active === false);
+
+  let statusMode = 'active'; // 'active' (default) | 'inactive' | 'all'
   let curPage = 1;
   let pageSize = 50;
 
@@ -223,8 +227,17 @@ export async function renderProducts(container) {
           <i class="fa-solid fa-file-import text-blue-600"></i> ${i18n.t('import_excel')}
           <input type="file" id="inp-imp-prod" accept=".xlsx,.xls,.csv" class="hidden" />
         </label>
+        ${inactiveProducts.length > 0 ? `
+          <button type="button" id="btn-toggle-inactive" class="btn-secondary text-xs text-slate-600">
+            <i class="fa-solid fa-box-archive text-amber-600"></i> Load Inactive (${inactiveProducts.length})
+          </button>` : ''}
       </div>
       <div class="flex flex-wrap gap-2 items-center">
+        <select id="prod-status-flt" class="input-field w-36 text-xs font-semibold">
+          <option value="active" selected>Active (${activeProducts.length})</option>
+          <option value="inactive">Inactive (${inactiveProducts.length})</option>
+          <option value="all">All (${products.length})</option>
+        </select>
         <select id="prod-page-size" class="input-field w-24 text-xs" title="Rows per page">
           <option value="25">25 / pg</option>
           <option value="50" selected>50 / pg</option>
@@ -266,16 +279,20 @@ export async function renderProducts(container) {
   const renderProductRow = (p) => {
     const ctrl = matrix.byProduct[p.id] || { onHand: Object.values(p.stock || {}).reduce((a, b) => a + Number(b || 0), 0), reserved: 0, available: 0, incoming: 0 };
     const isLow = ctrl.available <= Number(p.minStock || 5);
+    const isInactive = p.active === false;
     const prodImgRaw = p.image || p.imageUrl || '';
     return `
-      <tr class="clickable-row" data-inspect-p="${p.id}">
+      <tr class="clickable-row ${isInactive ? 'bg-slate-50/80 opacity-75' : ''}" data-inspect-p="${p.id}">
         <td class="p-3">
           <div class="flex items-center gap-2.5">
             ${prodImgRaw
               ? buildImgTag(prodImgRaw, 'prod-thumb shrink-0', 'loading="lazy"')
               : `<div class="prod-thumb shrink-0 flex items-center justify-center text-slate-300"><i class="fa-solid fa-box"></i></div>`}
             <div>
-              <div class="font-bold text-slate-800">${p.name}</div>
+              <div class="font-bold text-slate-800 flex items-center gap-1.5">
+                <span>${p.name}</span>
+                ${isInactive ? `<span class="badge bg-slate-200 text-slate-700 text-[10px]">Inactive</span>` : ''}
+              </div>
               <div class="text-[11px] text-slate-400">Unit: ${p.unit} ${p.type === 'bom' ? '• <span class="text-purple-600 font-semibold">BOM</span>' : ''}</div>
             </div>
           </div>
@@ -292,7 +309,11 @@ export async function renderProducts(container) {
         </td>
         <td class="p-3 text-right whitespace-nowrap space-x-1">
           <button data-lbl="${p.id}" class="px-2 py-1 bg-slate-800 text-white rounded" title="Barcode Sticker"><i class="fa-solid fa-barcode"></i></button>
-          ${canMod() ? `<button data-ed="${p.id}" class="text-blue-600 font-semibold px-1">${i18n.t('edit')}</button><button data-dl="${p.id}" class="text-rose-600 px-1">${i18n.t('delete')}</button>` : ''}
+          ${canMod() ? `
+            <button data-tog-act="${p.id}" class="text-xs font-semibold px-1 ${isInactive ? 'text-emerald-600' : 'text-amber-600'}" title="${isInactive ? 'Activate Product' : 'Set Inactive'}">${isInactive ? 'Activate' : 'Inactive'}</button>
+            <button data-ed="${p.id}" class="text-blue-600 font-semibold px-1">${i18n.t('edit')}</button>
+            <button data-dl="${p.id}" class="text-rose-600 px-1">${i18n.t('delete')}</button>
+          ` : ''}
         </td>
       </tr>`;
   };
@@ -300,7 +321,15 @@ export async function renderProducts(container) {
   const drawRows = () => {
     const q = document.getElementById('prod-search').value.trim().toLowerCase();
     const l1 = document.getElementById('prod-cat-flt').value;
-    const filtered = products.filter(p =>
+
+    // Only load inactive items into view when explicitly requested
+    const sourcePool = statusMode === 'inactive'
+      ? inactiveProducts
+      : statusMode === 'all'
+        ? products
+        : activeProducts;
+
+    const filtered = sourcePool.filter(p =>
       (!l1 || p.catL1 === l1) &&
       (!q || `${p.sku} ${p.barcode || ''} ${p.name} ${p.category || ''} ${p.description || p.note || ''}`.toLowerCase().includes(q))
     );
@@ -314,7 +343,7 @@ export async function renderProducts(container) {
       tbodyEl: tbody,
       pagerEl: pager,
       renderRow: renderProductRow,
-      emptyHtml: `<tr><td colspan="7" class="p-8 text-center text-slate-400">No products found.</td></tr>`,
+      emptyHtml: `<tr><td colspan="7" class="p-8 text-center text-slate-400">No products found in ${statusMode} list.</td></tr>`,
       onPageChange: (nextPg) => { curPage = nextPg; drawRows(); }
     });
     curPage = res.page;
@@ -323,6 +352,15 @@ export async function renderProducts(container) {
       tr.onclick = (e) => { if (!e.target.closest('button, a, input, select')) openProductInspector(tr.dataset.inspectP); };
     });
     tbody.querySelectorAll('[data-lbl]').forEach(b => b.onclick = () => openLabelModal(products.find(x => x.id === b.dataset.lbl), companyName, settings.barcodeConfig));
+    tbody.querySelectorAll('[data-tog-act]').forEach(b => b.onclick = async () => {
+      const p = products.find(x => x.id === b.dataset.togAct);
+      if (!p) return;
+      const nextActive = p.active === false;
+      await DB.save('products', { ...p, active: nextActive });
+      await Audit.log(nextActive ? 'PRODUCT_ACTIVATED' : 'PRODUCT_DEACTIVATED', 'inventory', `${p.sku} - ${p.name}`);
+      Utils.toast(`${p.name} marked as ${nextActive ? 'Active' : 'Inactive'}`);
+      renderProducts(container);
+    });
     tbody.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => openProductModal(products.find(x => x.id === b.dataset.ed), warehouses, tiers, categories, container));
     tbody.querySelectorAll('[data-dl]').forEach(b => b.onclick = async () => {
       const p = products.find(x => x.id === b.dataset.dl);
@@ -335,6 +373,23 @@ export async function renderProducts(container) {
     Utils.enableTableSort?.(container);
   };
 
+  document.getElementById('prod-status-flt').onchange = (e) => {
+    statusMode = e.target.value;
+    curPage = 1;
+    drawRows();
+  };
+  const toggleInactBtn = document.getElementById('btn-toggle-inactive');
+  if (toggleInactBtn) {
+    toggleInactBtn.onclick = () => {
+      statusMode = statusMode === 'inactive' ? 'active' : 'inactive';
+      document.getElementById('prod-status-flt').value = statusMode;
+      toggleInactBtn.innerHTML = statusMode === 'inactive'
+        ? `<i class="fa-solid fa-eye text-blue-600"></i> Back to Active (${activeProducts.length})`
+        : `<i class="fa-solid fa-box-archive text-amber-600"></i> Load Inactive (${inactiveProducts.length})`;
+      curPage = 1;
+      drawRows();
+    };
+  }
   document.getElementById('prod-search').oninput = Utils.debounce(() => { curPage = 1; drawRows(); }, 220);
   document.getElementById('prod-cat-flt').onchange = () => { curPage = 1; drawRows(); };
   document.getElementById('prod-page-size').onchange = (e) => { pageSize = Number(e.target.value) || 50; curPage = 1; drawRows(); };
@@ -347,7 +402,7 @@ export async function renderProducts(container) {
   document.getElementById('btn-add-prod').onclick = () => openProductModal(null, warehouses, tiers, categories, container);
 
   const buildProductExcelHeaders = () => {
-    const cols = ['SKU', 'Barcode', 'Name', 'CategoryPath', 'Type', 'Unit', 'MinStock'];
+    const cols = ['SKU', 'Barcode', 'Name', 'CategoryPath', 'Type', 'Status', 'Unit', 'MinStock'];
     if (canCost()) cols.push('Cost');
     cols.push('Price', 'Description', 'ImageURL');
     tiers.forEach(t => cols.push(`Tier_${t.name}`));
@@ -357,7 +412,13 @@ export async function renderProducts(container) {
 
   document.getElementById('btn-exp-prod').onclick = () => {
     const filename = `Products_Catalog_${Utils.today()}.xlsx`;
-    if (!products.length) {
+    const exportSource = statusMode === 'inactive'
+      ? inactiveProducts
+      : statusMode === 'all'
+        ? products
+        : activeProducts;
+
+    if (!exportSource.length) {
       const headers = buildProductExcelHeaders();
       if (window.XLSX && window.XLSX.utils) {
         const ws = window.XLSX.utils.aoa_to_sheet([headers]);
@@ -370,7 +431,7 @@ export async function renderProducts(container) {
       return ExcelTool.exportTemplate('products', filename);
     }
 
-    const rows = products.map(p => {
+    const rows = exportSource.map(p => {
       const ctrl = matrix.byProduct[p.id] || { onHand: 0, reserved: 0, available: 0, incoming: 0 };
       const rawImg = p.image || p.imageUrl || '';
       const row = {
@@ -379,6 +440,7 @@ export async function renderProducts(container) {
         Name: p.name,
         CategoryPath: p.category || '',
         Type: p.type || 'standard',
+        Status: p.active === false ? 'Inactive' : 'Active',
         Unit: p.unit || 'pcs',
         MinStock: p.minStock ?? 5,
         ...(canCost() ? { Cost: p.cost || 0 } : {}),
@@ -413,6 +475,7 @@ export async function renderProducts(container) {
         }
         const normImg = normalizeImageUrl(r.ImageURL || r.ImageUrl || r.Image || '');
         const desc = String(r.Description || r.Note || '').trim();
+        const isActive = String(r.Status || '').trim().toLowerCase() !== 'inactive';
         const saved = await DB.save('products', {
           sku: String(r.SKU || `SKU-${Math.floor(1000 + Math.random() * 9000)}`).trim(),
           barcode: String(r.Barcode || BarcodeTool.generateCode()).trim(),
@@ -420,6 +483,7 @@ export async function renderProducts(container) {
           category: String(r.CategoryPath || r.Category || '').trim(),
           catL1: '', catL2: '', catL3: '',
           type: r.Type === 'bom' ? 'bom' : 'standard',
+          active: isActive,
           unit: r.Unit || 'pcs',
           minStock: Number(r.MinStock ?? r.ReorderLevel ?? 5) || 5,
           cost: Number(r.Cost) || 0,
@@ -445,7 +509,7 @@ function openProductModal(existing, warehouses, tiers, categories, container) {
   const isEdit = !!existing;
   const p = existing || {
     sku: '', barcode: '', name: '', catL1: '', catL2: '', catL3: '', category: '',
-    type: 'standard', unit: 'pcs', minStock: 5, cost: 0, price: 0, image: '', imageUrl: '', description: '', note: '',
+    type: 'standard', active: true, unit: 'pcs', minStock: 5, cost: 0, price: 0, image: '', imageUrl: '', description: '', note: '',
     tierPrices: {}, stock: {}, bom: [], laborCost: 0
   };
   let imageData = normalizeImageUrl(p.image || p.imageUrl || '');
@@ -467,7 +531,7 @@ function openProductModal(existing, warehouses, tiers, categories, container) {
         </div>
       </div>
 
-      <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div><label class="text-xs font-semibold">SKU *</label><input id="p-sku" class="input-field" value="${p.sku}"></div>
         <div>
           <label class="text-xs font-semibold">Barcode</label>
@@ -479,6 +543,12 @@ function openProductModal(existing, warehouses, tiers, categories, container) {
         </div>
         <div><label class="text-xs font-semibold">Item Type</label>
           <select id="p-type" class="input-field"><option value="standard" ${p.type !== 'bom' ? 'selected' : ''}>Standard / Raw</option><option value="bom" ${p.type === 'bom' ? 'selected' : ''}>BOM Finished</option></select>
+        </div>
+        <div><label class="text-xs font-semibold">Status</label>
+          <select id="p-active" class="input-field font-semibold ${p.active === false ? 'text-rose-600' : 'text-emerald-700'}">
+            <option value="true" ${p.active !== false ? 'selected' : ''}>Active</option>
+            <option value="false" ${p.active === false ? 'selected' : ''}>Inactive (Hidden)</option>
+          </select>
         </div>
       </div>
 
@@ -606,6 +676,7 @@ function openProductModal(existing, warehouses, tiers, categories, container) {
       const unitCost = canCost() ? (Number(document.getElementById('p-cost').value) || 0) : Number(p.cost || 0);
       const finalImage = normalizeImageUrl(imageData || document.getElementById('p-img-url').value);
       const descVal = document.getElementById('p-note').value.trim();
+      const isActive = document.getElementById('p-active').value !== 'false';
 
       const saved = await DB.save('products', {
         ...p, sku, name,
@@ -613,6 +684,7 @@ function openProductModal(existing, warehouses, tiers, categories, container) {
         catL1: c1El.value, catL2: c2El.value, catL3: c3El.value,
         category: pathNames.join(' > ') || (isEdit ? p.category : '') || '',
         type: document.getElementById('p-type').value,
+        active: isActive,
         unit: document.getElementById('p-unit').value.trim() || 'pcs',
         minStock: Number(document.getElementById('p-min').value) || 0,
         cost: unitCost, price: Number(document.getElementById('p-price').value) || 0,
@@ -642,26 +714,29 @@ function openLabelModal(product, companyName, savedCfg = {}) {
   Utils.openModal(`Print Barcode Stickers: ${product.name}`, `
     <div class="space-y-3">
       <div class="text-center p-4 bg-slate-50 rounded-xl border">
-        <div class="text-xs font-bold">${companyName}</div>
-        <div class="text-sm font-semibold">${product.name}</div>
-        <svg id="preview-bc" class="mx-auto my-2"></svg>
-        <div class="text-xs font-bold text-blue-600">${Utils.formatMoney(product.price)}</div>
+        <div id="preview-bc-box" class="flex justify-center"></div>
       </div>
 
       <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
+        <div>
+          <label class="font-semibold">Code Format</label>
+          <select id="lbl-fmt" class="input-field">
+            <option value="QR" ${cfg.barcodeFormat === 'QR' ? 'selected' : ''}>QR Code (Phone Scan)</option>
+            <option value="CODE128" ${cfg.barcodeFormat !== 'QR' ? 'selected' : ''}>1D Barcode (CODE128)</option>
+          </select>
+        </div>
         <div><label class="font-semibold">Sticker Qty</label><input id="lbl-qty" type="number" min="1" max="300" value="6" class="input-field" /></div>
         <div><label class="font-semibold">Paper W (mm)</label><input id="lbl-pw" type="number" step="0.5" value="${cfg.paperWidthMm}" class="input-field" /></div>
         <div><label class="font-semibold">Paper H (mm)</label><input id="lbl-ph" type="number" step="0.5" value="${cfg.paperHeightMm}" class="input-field" /></div>
         <div><label class="font-semibold">Columns</label><input id="lbl-cols" type="number" min="1" max="8" value="${cfg.columns}" class="input-field" /></div>
         <div><label class="font-semibold">Sticker W (mm)</label><input id="lbl-w" type="number" step="0.5" value="${cfg.labelWidthMm}" class="input-field" /></div>
         <div><label class="font-semibold">Sticker H (mm)</label><input id="lbl-h" type="number" step="0.5" value="${cfg.labelHeightMm}" class="input-field" /></div>
-        <div><label class="font-semibold">Gap X (mm)</label><input id="lbl-gx" type="number" step="0.5" value="${cfg.gapXMm}" class="input-field" /></div>
-        <div><label class="font-semibold">Gap Y (mm)</label><input id="lbl-gy" type="number" step="0.5" value="${cfg.gapYMm}" class="input-field" /></div>
+        <div><label class="font-semibold">Gap X / Y (mm)</label><div class="flex gap-1"><input id="lbl-gx" type="number" step="0.5" value="${cfg.gapXMm}" class="input-field" /><input id="lbl-gy" type="number" step="0.5" value="${cfg.gapYMm}" class="input-field" /></div></div>
       </div>
 
       <div class="flex flex-wrap gap-4 text-xs font-semibold pt-1">
         <label class="flex items-center gap-1.5"><input id="lbl-co" type="checkbox" ${cfg.showCompany ? 'checked' : ''} /> Company</label>
-        <label class="flex items-center gap-1.5"><input id="lbl-sku" type="checkbox" ${cfg.showSku ? 'checked' : ''} /> SKU</label>
+        <label class="flex items-center gap-1.5"><input id="lbl-sku" type="checkbox" ${cfg.showSku ? 'checked' : ''} /> SKU / Code</label>
         <label class="flex items-center gap-1.5"><input id="lbl-price" type="checkbox" ${cfg.showPrice ? 'checked' : ''} /> Price</label>
       </div>
 
@@ -670,26 +745,41 @@ function openLabelModal(product, companyName, savedCfg = {}) {
         <button id="btn-do-lbl" class="btn-primary"><i class="fa-solid fa-print"></i> Print Stickers</button>
       </div>
     </div>`, 'md');
-  if (window.JsBarcode) try { JsBarcode('#preview-bc', product.barcode || product.sku, { format: cfg.barcodeFormat || 'CODE128', width: 1.6, height: 42, fontSize: 12 }); } catch (_) {}
+
+  const getModalCfg = () => ({
+    ...cfg,
+    barcodeFormat: document.getElementById('lbl-fmt').value,
+    paperWidthMm: Number(document.getElementById('lbl-pw').value) || cfg.paperWidthMm,
+    paperHeightMm: Number(document.getElementById('lbl-ph').value) || cfg.paperHeightMm,
+    labelWidthMm: Number(document.getElementById('lbl-w').value) || cfg.labelWidthMm,
+    labelHeightMm: Number(document.getElementById('lbl-h').value) || cfg.labelHeightMm,
+    columns: Number(document.getElementById('lbl-cols').value) || cfg.columns,
+    gapXMm: Number(document.getElementById('lbl-gx').value) || 0,
+    gapYMm: Number(document.getElementById('lbl-gy').value) || 0,
+    showCompany: document.getElementById('lbl-co').checked,
+    showSku: document.getElementById('lbl-sku').checked,
+    showPrice: document.getElementById('lbl-price').checked
+  });
+
+  const refreshPreview = () => {
+    const host = document.getElementById('preview-bc-box');
+    if (typeof BarcodeTool.renderPreview === 'function') {
+      BarcodeTool.renderPreview(host, product, companyName, getModalCfg());
+    }
+  };
+
+  refreshPreview();
+  ['lbl-fmt', 'lbl-co', 'lbl-sku', 'lbl-price'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', refreshPreview);
+  });
+
   document.getElementById('btn-do-lbl').onclick = () => {
-    BarcodeTool.printLabels(product, document.getElementById('lbl-qty').value, companyName, {
-      ...cfg,
-      paperWidthMm: Number(document.getElementById('lbl-pw').value) || cfg.paperWidthMm,
-      paperHeightMm: Number(document.getElementById('lbl-ph').value) || cfg.paperHeightMm,
-      labelWidthMm: Number(document.getElementById('lbl-w').value) || cfg.labelWidthMm,
-      labelHeightMm: Number(document.getElementById('lbl-h').value) || cfg.labelHeightMm,
-      columns: Number(document.getElementById('lbl-cols').value) || cfg.columns,
-      gapXMm: Number(document.getElementById('lbl-gx').value) || 0,
-      gapYMm: Number(document.getElementById('lbl-gy').value) || 0,
-      showCompany: document.getElementById('lbl-co').checked,
-      showSku: document.getElementById('lbl-sku').checked,
-      showPrice: document.getElementById('lbl-price').checked
-    });
+    BarcodeTool.printLabels(product, document.getElementById('lbl-qty').value, companyName, getModalCfg());
   };
 }
 
 /* =========================================================
-2. FULL INVENTORY CONTROL & FIFO VALUATION (PAGINATED + DEBOUNCED)
+2. FULL INVENTORY CONTROL & FIFO VALUATION (ACTIVE DEFAULT + ON-DEMAND INACTIVE)
    ========================================================= */
 export async function renderStockList(container) {
   const [products, warehouses, tiers, sales, purchases, valRep, settingsList] = await Promise.all([
@@ -699,17 +789,21 @@ export async function renderStockList(container) {
   const settings = settingsList[0] || {};
   const matrix = StockControl.buildInventoryMatrix(products, sales, purchases, warehouses);
 
+  const activeProducts = products.filter(p => p.active !== false);
+  const inactiveProducts = products.filter(p => p.active === false);
+
   const totalRetailVal = valRep.byProduct.reduce((s, p) => s + Number(p.retailValue || 0), 0);
   const totalReserved = Object.values(matrix.byProduct).reduce((a, x) => a + Number(x.reserved || 0), 0);
   const totalIncoming = Object.values(matrix.byProduct).reduce((a, x) => a + Number(x.incoming || 0), 0);
-  const lowCount = products.filter(p => (matrix.byProduct[p.id]?.available ?? 0) <= Number(p.minStock || 5)).length;
+  const lowCount = activeProducts.filter(p => (matrix.byProduct[p.id]?.available ?? 0) <= Number(p.minStock || 5)).length;
 
+  let includeInactive = false;
   let curPage = 1;
   let pageSize = 50;
 
   container.innerHTML = `
     <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
-      <div class="kpi-card"><p class="text-xs text-slate-500">Total SKUs / FIFO Layers</p><p class="text-xl font-bold text-slate-800">${products.length} <span class="text-xs text-slate-400">(${valRep.activeLayers.length})</span></p></div>
+      <div class="kpi-card"><p class="text-xs text-slate-500">Active SKUs / FIFO Layers</p><p class="text-xl font-bold text-slate-800">${activeProducts.length} <span class="text-xs text-slate-400">(${valRep.activeLayers.length})</span></p></div>
       ${canCost()
         ? `<div class="kpi-card"><p class="text-xs text-slate-500">Total FIFO Value</p><p class="text-xl font-bold text-blue-600">${Utils.formatMoney(valRep.grandFifoValue)}</p></div>`
         : `<div class="kpi-card"><p class="text-xs text-slate-500">Total Retail Value</p><p class="text-xl font-bold text-emerald-600">${Utils.formatMoney(totalRetailVal)}</p></div>`}
@@ -719,11 +813,12 @@ export async function renderStockList(container) {
     </div>
 
     <div class="flex flex-wrap gap-2 justify-between items-center mb-3">
-      <div class="flex flex-wrap gap-2">
+      <div class="flex flex-wrap gap-2 items-center">
         <button id="btn-pr-fifo" class="btn-primary text-xs bg-slate-800"><i class="fa-solid fa-print"></i> Print Stock &amp; FIFO</button>
         <button id="btn-exp-stk" class="btn-secondary text-xs"><i class="fa-solid fa-file-excel text-emerald-600"></i> Export Stock Control</button>
         <label class="btn-secondary text-xs cursor-pointer"><i class="fa-solid fa-file-import text-blue-600"></i> Import Stock<input type="file" id="inp-imp-stk" accept=".xlsx,.csv" class="hidden" /></label>
         <label class="flex items-center gap-1.5 text-xs font-semibold px-2"><input id="chk-low-only" type="checkbox" /> Low ATP Only</label>
+        ${inactiveProducts.length > 0 ? `<label class="flex items-center gap-1.5 text-xs font-semibold px-2 text-slate-600"><input id="chk-inc-inact" type="checkbox" /> Load Inactive (${inactiveProducts.length})</label>` : ''}
       </div>
       <div class="flex flex-wrap gap-2 items-center">
         <select id="stk-page-size" class="input-field w-24 text-xs" title="Rows per page">
@@ -766,13 +861,17 @@ export async function renderStockList(container) {
     const ctrl = matrix.byProduct[p.id] || { onHand: 0, reserved: 0, available: 0, incoming: 0, byWarehouse: {} };
     const vp = valRep.byProduct.find(x => x.productId === p.id) || { fifoAvgCost: p.cost, fifoValue: ctrl.onHand * p.cost, layerCount: 0 };
     const isLow = ctrl.available <= Number(p.minStock || 5);
+    const isInactive = p.active === false;
     const prodImgRaw = p.image || p.imageUrl || '';
     return `
-      <tr class="clickable-row" data-insp-s="${p.id}">
+      <tr class="clickable-row ${isInactive ? 'bg-slate-50/80 opacity-75' : ''}" data-insp-s="${p.id}">
         <td class="p-3">
           <div class="flex items-center gap-2">
             ${prodImgRaw ? buildImgTag(prodImgRaw, 'prod-thumb', 'loading="lazy"') : `<div class="prod-thumb flex items-center justify-center text-slate-300"><i class="fa-solid fa-box"></i></div>`}
-            <div><strong>${p.name}</strong><div class="font-mono text-[10px] text-slate-400">${p.sku} • ${vp.layerCount} FIFO batch(es)</div></div>
+            <div>
+              <strong>${p.name}</strong> ${isInactive ? `<span class="badge bg-slate-200 text-slate-700 text-[9px]">Inactive</span>` : ''}
+              <div class="font-mono text-[10px] text-slate-400">${p.sku} • ${vp.layerCount} FIFO batch(es)</div>
+            </div>
           </div>
         </td>
         ${canCost() ? `<td class="p-3 text-right" data-sort="${vp.fifoAvgCost}">${Utils.formatMoney(vp.fifoAvgCost)}</td>` : ''}
@@ -795,7 +894,8 @@ export async function renderStockList(container) {
   const drawStock = () => {
     const q = document.getElementById('stk-search').value.trim().toLowerCase();
     const lowOnly = document.getElementById('chk-low-only').checked;
-    const list = products.filter(p => {
+    const pool = includeInactive ? products : activeProducts;
+    const list = pool.filter(p => {
       const ctrl = matrix.byProduct[p.id] || { onHand: 0, reserved: 0, available: 0, incoming: 0 };
       if (lowOnly && ctrl.available > Number(p.minStock || 5)) return false;
       return !q || `${p.sku} ${p.barcode || ''} ${p.name} ${p.category || ''}`.toLowerCase().includes(q);
@@ -821,6 +921,11 @@ export async function renderStockList(container) {
 
   document.getElementById('stk-search').oninput = Utils.debounce(() => { curPage = 1; drawStock(); }, 220);
   document.getElementById('chk-low-only').onchange = () => { curPage = 1; drawStock(); };
+  document.getElementById('chk-inc-inact')?.addEventListener('change', (e) => {
+    includeInactive = e.target.checked;
+    curPage = 1;
+    drawStock();
+  });
   document.getElementById('stk-page-size').onchange = (e) => { pageSize = Number(e.target.value) || 50; curPage = 1; drawStock(); };
   document.getElementById('btn-scan-stk-search').onclick = () => launchScanInto((code) => {
     const inp = document.getElementById('stk-search');
@@ -837,18 +942,19 @@ export async function renderStockList(container) {
     </tbody></table>`;
     Utils.printDocument({
       title: 'INVENTORY CONTROL & FIFO VALUATION REPORT', docNo: `FIFO-${Utils.today()}`, date: Utils.today(),
-      partyTitle: 'Inventory Summary', partyName: `${products.length} SKUs across ${warehouses.length} Locations (Reserved: ${totalReserved} | Incoming: +${totalIncoming})`,
+      partyTitle: 'Inventory Summary', partyName: `${activeProducts.length} Active SKUs across ${warehouses.length} Locations (Reserved: ${totalReserved} | Incoming: +${totalIncoming})`,
       bodyHTML,
       totalsHTML: canCost() ? `<div style="font-size:15px;font-weight:800;">TOTAL FIFO VALUE: ${Utils.formatMoney(valRep.grandFifoValue)}</div>` : `<div>Total Retail Value: ${Utils.formatMoney(totalRetailVal)}</div>`,
       settings, forceA4: true
     });
   };
   document.getElementById('btn-exp-stk').onclick = () => {
-    const rows = products.map(p => {
+    const pool = includeInactive ? products : activeProducts;
+    const rows = pool.map(p => {
       const vp = valRep.byProduct.find(x => x.productId === p.id) || {};
       const c = matrix.byProduct[p.id] || { onHand: 0, reserved: 0, available: 0, incoming: 0 };
       const row = {
-        SKU: p.sku, Name: p.name, Category: p.category || '',
+        SKU: p.sku, Name: p.name, Category: p.category || '', Status: p.active === false ? 'Inactive' : 'Active',
         ...(canCost() ? { FIFO_AvgCost: Math.round(vp.fifoAvgCost || p.cost), FIFO_Value: Math.round(vp.fifoValue || 0) } : {}),
         BasePrice: p.price,
         OnHand: c.onHand, Reserved_SO: c.reserved, Available_ATP: c.available, Incoming_PO: c.incoming
@@ -885,8 +991,8 @@ export async function renderStockList(container) {
 3. MULTI-ITEM STOCK TRANSFERS (BLANK KEYWORD PICKER + BOTTOM SCAN/ADD)
    ========================================================= */
 export async function renderTransfers(container) {
-  const [transfers, products, warehouses, sales, settingsList] = await Promise.all([
-    DB.getAll('transfers'), DB.getAll('products'), DB.getAll('warehouses'), DB.getAll('sales'), DB.getAll('settings')
+  const [products, transfers, warehouses, sales, settingsList] = await Promise.all([
+    DB.getAll('products'), DB.getAll('transfers'), DB.getAll('warehouses'), DB.getAll('sales'), DB.getAll('settings')
   ]);
   const settings = settingsList[0] || {};
   let curPage = 1;
