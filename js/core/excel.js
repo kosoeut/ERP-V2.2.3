@@ -3,7 +3,7 @@ import { Utils } from './utils.js';
 const PRESET_FIELDS = {
   products: [
     'SKU', 'Name', 'Barcode', 'Category', 'Unit', 'Cost', 'Price',
-    'ReorderLevel', 'Stock', 'Warehouse', 'Description'
+    'ReorderLevel', 'Stock', 'Warehouse', 'ImageUrl', 'Description'
   ],
   customers: [
     'Code', 'Name', 'Phone', 'Email', 'Address', 'PriceTier',
@@ -69,6 +69,7 @@ const ALIAS_MAP = {
   creditlimit: 'CreditLimit', membercode: 'MemberCode', points: 'PointsBalance', pointsbalance: 'PointsBalance',
   layer1: 'Layer1', layer2: 'Layer2', layer3: 'Layer3', layer: 'Layer',
   amount: 'Amount', paymentmethod: 'PaymentMethod'
+  imageurl: 'ImageUrl', image: 'ImageUrl', photo: 'ImageUrl', photourl: 'ImageUrl', img: 'ImageUrl',
 };
 
 // Cross-field fallback groups so any module reading r.name / r.Name / r.SellingPrice gets the mapped value
