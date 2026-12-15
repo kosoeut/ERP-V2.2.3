@@ -198,7 +198,7 @@ export const Utils = {
         return;
       }
       const tokens = q.split(/\s+/).filter(Boolean);
-      const hits = products.filter(p => {
+      const hits = pool.filter(p => {
         const hay = `${p.sku || ''} ${p.name || ''} ${p.barcode || ''} ${p.category || ''}`.toLowerCase();
         return tokens.every(tok => hay.includes(tok));
       }).slice(0, 25);
