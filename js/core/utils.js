@@ -147,12 +147,13 @@ export const Utils = {
     selectedId = '',
     placeholder = 'Type SKU, Name, Barcode...',
     compact = true,
+    includeInactive = false,
     onSelect = null,
     metaFn = null
   } = {}) {
     if (!hostEl) return null;
+    const pool = includeInactive ? products : products.filter(p => p.active !== false);
     const selProd = selectedId ? products.find(p => p.id === selectedId) : null;
-    const initText = selProd ? `${selProd.name}${selProd.sku ? ` (${selProd.sku})` : ''}` : '';
 
     hostEl.innerHTML = `
       <div class="relative w-full">
