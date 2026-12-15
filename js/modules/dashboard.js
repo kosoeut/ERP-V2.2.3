@@ -53,7 +53,8 @@ export async function renderDashboard(container) {
   ]);
 
   const warehouses = BranchGuard.filterWarehouses ? BranchGuard.filterWarehouses(rawWarehouses) : rawWarehouses;
-  const sales = BranchGuard.filterRecords ? BranchGuard.filterRecords(rawSales) : rawSales;
+  const sales = (BranchGuard.filterRecords ? BranchGuard.filterRecords(rawSales) : rawSales)
+    .filter(s => s.orderStage !== 'Cancelled');
   const purchases = BranchGuard.filterRecords ? BranchGuard.filterRecords(rawPurchases) : rawPurchases;
   const loyaltyCfg = LoyaltyEngine.getConfig(settingsList[0] || {});
   const invMatrix = StockControl.buildInventoryMatrix(products, sales, purchases, warehouses);
@@ -70,31 +71,32 @@ export async function renderDashboard(container) {
   const l1Cats = categories.filter(c => c.level === 1);
   const l1ByName = new Map(l1Cats.map(c => [String(c.name || '').trim().toLowerCase(), c]));
 
-  // Unified category resolver (supports both catL1 ID and product.category string; never fakes "General")
-  const resolveProductCategory = (prod, itemFallback = null) => {
+  // Resolve real product category (catL1 ID or product.category text — never fakes "General")
+  const resolveCategory = (prod, itemFallback = null) => {
     if (prod?.catL1 && catMap.has(prod.catL1)) {
       return { key: prod.catL1, name: catMap.get(prod.catL1).name };
     }
-    const rawName = String(prod?.category || itemFallback?.category || '').trim();
-    if (rawName) {
-      const hitL1 = l1ByName.get(rawName.toLowerCase());
-      if (hitL1) return { key: hitL1.id, name: hitL1.name };
-      return { key: `NAME:${rawName}`, name: rawName };
+    const raw = String(prod?.category || itemFallback?.category || '').trim();
+    if (raw && raw.toLowerCase() !== 'general') {
+      const topName = raw.split('>')[0].trim();
+      const matchedL1 = l1ByName.get(topName.toLowerCase());
+      if (matchedL1) return { key: matchedL1.id, name: matchedL1.name };
+      return { key: `CAT:${topName}`, name: topName };
     }
-    return { key: '__UNCATEGORIZED__', name: 'Uncategorized' };
+    return { key: '__UNCAT__', name: 'Uncategorized' };
   };
 
-  const getCategoryLabel = (key) => {
+  const getCategoryNameByKey = (key) => {
     if (!key) return '';
-    if (key === '__UNCATEGORIZED__') return 'Uncategorized';
-    if (key.startsWith('NAME:')) return key.slice(5);
+    if (key === '__UNCAT__') return 'Uncategorized';
+    if (key.startsWith('CAT:')) return key.slice(4);
     return catMap.get(key)?.name || key;
   };
 
-  const extraProductCats = [...new Set(
+  const extraProductCatNames = [...new Set(
     products
-      .map(p => String(p.category || '').trim())
-      .filter(n => n && !l1ByName.has(n.toLowerCase()))
+      .map(p => String(p.category || '').split('>')[0].trim())
+      .filter(n => n && n.toLowerCase() !== 'general' && !l1ByName.has(n.toLowerCase()))
   )].sort();
 
   const getProdAtp = (prodId, whId = '') => {
@@ -126,7 +128,7 @@ export async function renderDashboard(container) {
     supplierId: '',
     scatterMode: 'products', // 'products' | 'customers'
     payChartMode: 'doughnut', // 'doughnut' | 'pie'
-    activeTab: 'products',   // 'products' | 'customers' | 'vouchers' | 'suppliers'
+    activeTab: 'products',   // 'products' | 'customers' | 'vouchers' | 'suppliers' | 'categories'
     topN: 10,                // 5, 10, 20, 50, 100, 99999
     tableSearch: '',
     tableStatus: '',
@@ -141,11 +143,12 @@ export async function renderDashboard(container) {
     <div class="rounded-2xl bg-gradient-to-r from-slate-900 via-blue-950 to-indigo-950 text-white p-4 md:p-5 mb-4 shadow-lg border border-slate-800">
       <div class="flex flex-wrap items-center justify-between gap-3 mb-3.5">
         <div>
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
               <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> LIVE EXECUTIVE BI
             </span>
             <span class="text-[11px] text-slate-300 font-mono">${Utils.activeCurrency?.code || 'MMK'} • ${Utils.today()}</span>
+            <span id="bi-hero-pulse" class="inline-flex flex-wrap items-center gap-1.5 text-[10px]"></span>
           </div>
           <h2 class="text-lg md:text-xl font-extrabold tracking-tight mt-1">SmartBiz Analytics &amp; Operations Intelligence</h2>
         </div>
@@ -163,6 +166,9 @@ export async function renderDashboard(container) {
           <button type="button" onclick="window.ERP.navigate('cashbook')" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold border border-white/15 transition">
             <i class="fa-solid fa-book-open text-emerald-300 mr-1"></i>Cashbook
           </button>
+          <a href="stock-check.html" target="_blank" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold border border-white/15 transition">
+            <i class="fa-solid fa-qrcode text-amber-300 mr-1"></i>Stock Check
+          </a>
         </div>
       </div>
 
@@ -172,8 +178,10 @@ export async function renderDashboard(container) {
           <label class="text-[10px] font-bold uppercase text-slate-300 block mb-0.5">Period</label>
           <select id="bi-per" class="w-full rounded-lg bg-white text-slate-800 text-xs px-2.5 py-1.5 font-semibold focus:outline-none">
             <option value="ALL">All Time</option>
+            <option value="TODAY">Today</option>
             <option value="7">Last 7 Days</option>
             <option value="30">Last 30 Days</option>
+            <option value="MONTH">This Month</option>
             <option value="90">Last 90 Days</option>
             <option value="FY_${defaultFY}">FY ${defaultFY}-${defaultFY + 1}</option>
             <option value="CUSTOM">Custom Range</option>
@@ -195,8 +203,8 @@ export async function renderDashboard(container) {
           <select id="bi-cat" class="w-full rounded-lg bg-white text-slate-800 text-xs px-2.5 py-1.5 font-semibold">
             <option value="">All Categories</option>
             ${l1Cats.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
-            ${extraProductCats.map(name => `<option value="NAME:${esc(name)}">${esc(name)}</option>`).join('')}
-            <option value="__UNCATEGORIZED__">Uncategorized</option>
+            ${extraProductCatNames.map(n => `<option value="CAT:${esc(n)}">${esc(n)}</option>`).join('')}
+            <option value="__UNCAT__">Uncategorized</option>
           </select>
         </div>
         <div>
@@ -267,17 +275,23 @@ export async function renderDashboard(container) {
       </div>
 
       <div class="card p-4 lg:col-span-4">
-        <div class="mb-2">
-          <h3 class="font-extrabold text-sm text-slate-800"><i class="fa-solid fa-bars-staggered text-emerald-600 mr-1.5"></i>Sales by Category (Bar)</h3>
-          <p class="text-[11px] text-slate-400">Click bar to filter category</p>
+        <div class="flex justify-between items-start mb-2">
+          <div>
+            <h3 class="font-extrabold text-sm text-slate-800"><i class="fa-solid fa-bars-staggered text-emerald-600 mr-1.5"></i>Sales by Category (Bar)</h3>
+            <p class="text-[11px] text-slate-400">Click bar to filter category</p>
+          </div>
+          <span id="bi-cat-active-tag" class="hidden badge bg-emerald-100 text-emerald-800 font-bold text-[10px]"></span>
         </div>
         <div class="h-60"><canvas id="bi-ch-cat"></canvas></div>
       </div>
 
       <div class="card p-4 lg:col-span-3">
-        <div class="mb-2">
-          <h3 class="font-extrabold text-sm text-slate-800"><i class="fa-solid fa-warehouse text-sky-600 mr-1.5"></i>Branch Sales (Col)</h3>
-          <p class="text-[11px] text-slate-400">Click bar to filter branch</p>
+        <div class="flex justify-between items-start mb-2">
+          <div>
+            <h3 class="font-extrabold text-sm text-slate-800"><i class="fa-solid fa-warehouse text-sky-600 mr-1.5"></i>Branch Sales (Col)</h3>
+            <p class="text-[11px] text-slate-400">Click bar to filter branch</p>
+          </div>
+          <span id="bi-wh-active-tag" class="hidden badge bg-sky-100 text-sky-800 font-bold text-[10px]"></span>
         </div>
         <div class="h-60"><canvas id="bi-ch-wh"></canvas></div>
       </div>
@@ -291,6 +305,7 @@ export async function renderDashboard(container) {
           <button type="button" data-bi-tab="customers" class="tab-btn"><i class="fa-solid fa-crown mr-1"></i>Top Customers</button>
           <button type="button" data-bi-tab="vouchers" class="tab-btn"><i class="fa-solid fa-file-invoice-dollar mr-1"></i>Top Vouchers (Net / Profit / Basket)</button>
           <button type="button" data-bi-tab="suppliers" class="tab-btn"><i class="fa-solid fa-industry mr-1"></i>Top Suppliers</button>
+          <button type="button" data-bi-tab="categories" class="tab-btn"><i class="fa-solid fa-layer-group mr-1"></i>Categories</button>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
@@ -326,22 +341,64 @@ export async function renderDashboard(container) {
     </div>
   `;
 
+  const syncSlicerInputs = () => {
+    const whEl = document.getElementById('bi-wh');
+    const catEl = document.getElementById('bi-cat');
+    const empEl = document.getElementById('bi-emp');
+    const supEl = document.getElementById('bi-sup');
+    if (whEl) whEl.value = biState.warehouseId;
+    if (catEl) catEl.value = biState.catL1;
+    if (empEl) empEl.value = biState.employeeId;
+    if (supEl) supEl.value = biState.supplierId;
+  };
+
   const toggleCross = (key, val) => {
     biState[key] = biState[key] === val ? '' : val;
-    if (key === 'catL1') {
-      const el = document.getElementById('bi-cat');
-      if (el) el.value = biState.catL1;
-    }
-    if (key === 'warehouseId') {
-      const el = document.getElementById('bi-wh');
-      if (el) el.value = biState.warehouseId;
-    }
+    syncSlicerInputs();
     renderBI();
   };
 
+  const openVoucherQuickModal = (saleId) => {
+    const s = sales.find(x => x.id === saleId);
+    if (!s) return;
+    Utils.openModal(`Voucher Quick View — ${s.invoiceNo || s.id}`, `
+      <div class="space-y-3 text-xs">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 rounded-xl bg-slate-50 border">
+          <div><span class="text-slate-400 block">Date</span><strong>${esc(s.date || '-')}</strong></div>
+          <div><span class="text-slate-400 block">Customer</span><strong>${esc(s.customerName || 'Walk-in')}</strong></div>
+          <div><span class="text-slate-400 block">Payment</span><strong>${esc(s.paymentMethod || 'Cash')} (${esc(s.paymentStatus || 'Paid')})</strong></div>
+          <div><span class="text-slate-400 block">Stage</span><strong>${esc(s.orderStage || s.deliveryStatus || 'Delivered')}</strong></div>
+        </div>
+        <div class="border rounded-xl overflow-x-auto">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-slate-50 border-b text-slate-600">
+              <tr><th class="p-2">Item</th><th class="p-2">Category</th><th class="p-2 text-right">Qty</th><th class="p-2 text-right">Price</th><th class="p-2 text-right">Net</th></tr>
+            </thead>
+            <tbody class="divide-y">
+              ${(s.items || []).map(it => {
+                const cat = resolveCategory(prodMap.get(it.productId), it).name;
+                const net = Math.max(0, (Number(it.qty || 0) * Number(it.price || 0)) - Number(it.discAmt || 0));
+                return `<tr><td class="p-2 font-semibold">${esc(it.name)}</td><td class="p-2"><span class="badge bg-emerald-50 text-emerald-700">${esc(cat)}</span></td><td class="p-2 text-right font-bold">${it.qty}</td><td class="p-2 text-right">${Utils.formatMoney(it.price)}</td><td class="p-2 text-right font-bold">${Utils.formatMoney(net)}</td></tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="flex justify-between items-center pt-2 border-t">
+          <div class="text-sm font-extrabold text-blue-700">Grand Total: ${Utils.formatMoney(s.grandTotal || 0)} ${Number(s.dueAmount) > 0 ? `<span class="text-rose-600 text-xs ml-2">(Due: ${Utils.formatMoney(s.dueAmount)})</span>` : ''}</div>
+          <div class="flex gap-2">
+            <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">Close</button>
+            <button type="button" onclick="window.ERP.closeModal(); window.ERP.navigate('sales');" class="btn-primary">Open Sales Module</button>
+          </div>
+        </div>
+      </div>`, 'lg');
+  };
+
   const getDateBounds = () => {
+    const todayStr = Utils.today();
+    if (biState.period === 'TODAY') return [todayStr, todayStr];
+    if (biState.period === 'MONTH') return [`${todayStr.slice(0, 7)}-01`, todayStr];
     if (biState.period === '7' || biState.period === '30' || biState.period === '90') {
-      return [Utils.addDays(Utils.today(), -Number(biState.period)), Utils.today()];
+      return [Utils.addDays(todayStr, -Number(biState.period)), todayStr];
     }
     if (biState.period.startsWith('FY_')) {
       return getFiscalRange(biState.period.slice(3), 'ALL');
@@ -369,7 +426,7 @@ export async function renderDashboard(container) {
     const itemMatchesScope = (s, i) => {
       if (biState.warehouseId && (i.warehouseId || s.warehouseId) !== biState.warehouseId) return false;
       if (biState.productId && i.productId !== biState.productId) return false;
-      if (biState.catL1 && resolveProductCategory(prodMap.get(i.productId), i).key !== biState.catL1) return false;
+      if (biState.catL1 && resolveCategory(prodMap.get(i.productId), i).key !== biState.catL1) return false;
       return true;
     };
 
@@ -391,7 +448,7 @@ export async function renderDashboard(container) {
       if (biState.warehouseId && p.warehouseId !== biState.warehouseId) return false;
       if (biState.supplierId && p.supplierId !== biState.supplierId && p.supplierName !== biState.supplierId) return false;
       if (biState.productId && !(p.items || []).some(i => i.productId === biState.productId)) return false;
-      if (biState.catL1 && !(p.items || []).some(i => resolveProductCategory(prodMap.get(i.productId), i).key === biState.catL1)) return false;
+      if (biState.catL1 && !(p.items || []).some(i => resolveCategory(prodMap.get(i.productId), i).key === biState.catL1)) return false;
       return true;
     });
 
@@ -406,29 +463,39 @@ export async function renderDashboard(container) {
     if (biState.productId) chips.push({ k: 'productId', lbl: `Product: ${prodMap.get(biState.productId)?.name || biState.productId}` });
     if (biState.customerId) chips.push({ k: 'customerId', lbl: `Customer: ${custMap.get(biState.customerId)?.name || biState.customerId}` });
     if (biState.supplierId) chips.push({ k: 'supplierId', lbl: `Supplier: ${supMap.get(biState.supplierId)?.name || biState.supplierId}` });
-    if (biState.catL1) chips.push({ k: 'catL1', lbl: `Category: ${getCategoryLabel(biState.catL1)}` });
+    if (biState.catL1) chips.push({ k: 'catL1', lbl: `Category: ${getCategoryNameByKey(biState.catL1)}` });
     if (biState.warehouseId) chips.push({ k: 'warehouseId', lbl: `Branch: ${warehouses.find(w => w.id === biState.warehouseId)?.name || ''}` });
 
     document.getElementById('bi-chips').innerHTML = chips.length
       ? `<span class="text-slate-300 font-semibold">Active Cross-Filters:</span>` +
-        chips.map(c => `<button type="button" data-rm-chip="${c.k}" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-500 hover:bg-blue-400 text-white font-bold text-[11px]">${esc(c.lbl)} <i class="fa-solid fa-xmark"></i></button>`).join('')
+        chips.map(c => `<button type="button" data-rm-chip="${c.k}" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-500 hover:bg-blue-400 text-white font-bold text-[11px] shadow-xs">${esc(c.lbl)} <i class="fa-solid fa-xmark"></i></button>`).join('')
       : `<span class="text-slate-300"><i class="fa-solid fa-wand-magic-sparkles text-amber-300 mr-1"></i>Interactive BI Mode: Click any KPI card, chart bar/slice/scatter dot, or table row below to cross-filter instantly.</span>`;
 
     document.querySelectorAll('[data-rm-chip]').forEach(b => b.onclick = () => {
-      const key = b.dataset.rmChip;
-      biState[key] = '';
-      if (key === 'warehouseId') document.getElementById('bi-wh').value = '';
-      if (key === 'catL1') document.getElementById('bi-cat').value = '';
-      if (key === 'supplierId') document.getElementById('bi-sup').value = '';
+      biState[b.dataset.rmChip] = '';
+      syncSlicerInputs();
       renderBI();
     });
 
-    // Aggregate Products, Customers, Vouchers, Suppliers & Scoped Totals
+    // Update small active filter tags on Category & Branch cards
+    const catTag = document.getElementById('bi-cat-active-tag');
+    if (catTag) {
+      if (biState.catL1) { catTag.textContent = getCategoryNameByKey(biState.catL1); catTag.classList.remove('hidden'); }
+      else catTag.classList.add('hidden');
+    }
+    const whTag = document.getElementById('bi-wh-active-tag');
+    if (whTag) {
+      if (biState.warehouseId) { whTag.textContent = warehouses.find(w => w.id === biState.warehouseId)?.name || 'Filtered'; whTag.classList.remove('hidden'); }
+      else whTag.classList.add('hidden');
+    }
+
+    // Aggregate Products, Customers, Vouchers, Suppliers & Categories (Scoped to active cross-filters)
     const prodAggMap = {};
     const custAggMap = {};
+    const catAggMap = {};
     const voucherRows = [];
     const supAggMap = {};
-    const scopedBySaleId = new Map();
+    const scopedSaleMap = new Map();
 
     let grossRev = 0;
     let fifoCogs = 0;
@@ -449,7 +516,7 @@ export async function renderDashboard(container) {
       const gm = rev > 0 ? +((profit / rev) * 100).toFixed(1) : 0;
       const due = hasItemScope ? Math.round(Number(s.dueAmount || 0) * ratio) : Number(s.dueAmount || 0);
 
-      scopedBySaleId.set(s.id, { matchedItems, rev, profit, cogs });
+      scopedSaleMap.set(s.id, { matchedItems, rev, profit, cogs });
       grossRev += rev;
       fifoCogs += cogs;
       totalUnits += qtySum;
@@ -494,13 +561,17 @@ export async function renderDashboard(container) {
 
       matchedItems.forEach(i => {
         const pk = i.productId || i.name;
+        const pObj = prodMap.get(i.productId);
+        const catInfo = resolveCategory(pObj, i);
+        const lRev = Math.max(0, (Number(i.qty || 0) * Number(i.price || 0)) - Number(i.discAmt || 0));
+        const lCogs = Number(i.fifoLineCost ?? (Number(i.cost || 0) * Number(i.qty || 0)));
+
         if (!prodAggMap[pk]) {
-          const pObj = prodMap.get(i.productId);
           prodAggMap[pk] = {
             id: i.productId || pk,
             sku: pObj?.sku || '-',
             name: i.name || pObj?.name || pk,
-            category: resolveProductCategory(pObj, i).name,
+            category: catInfo.name,
             qty: 0,
             orders: 0,
             rev: 0,
@@ -510,14 +581,31 @@ export async function renderDashboard(container) {
             atp: getProdAtp(i.productId, biState.warehouseId)
           };
         }
-        const lRev = Math.max(0, (Number(i.qty || 0) * Number(i.price || 0)) - Number(i.discAmt || 0));
-        const lCogs = Number(i.fifoLineCost ?? (Number(i.cost || 0) * Number(i.qty || 0)));
         prodAggMap[pk].qty += Number(i.qty || 0);
         prodAggMap[pk].orders += 1;
         prodAggMap[pk].rev += lRev;
         prodAggMap[pk].cogs += lCogs;
         prodAggMap[pk].profit = prodAggMap[pk].rev - prodAggMap[pk].cogs;
         prodAggMap[pk].gm = prodAggMap[pk].rev > 0 ? +((prodAggMap[pk].profit / prodAggMap[pk].rev) * 100).toFixed(1) : 0;
+
+        if (!catAggMap[catInfo.key]) {
+          catAggMap[catInfo.key] = {
+            id: catInfo.key,
+            name: catInfo.name,
+            qty: 0,
+            orders: 0,
+            rev: 0,
+            cogs: 0,
+            profit: 0,
+            gm: 0
+          };
+        }
+        catAggMap[catInfo.key].qty += Number(i.qty || 0);
+        catAggMap[catInfo.key].orders += 1;
+        catAggMap[catInfo.key].rev += lRev;
+        catAggMap[catInfo.key].cogs += lCogs;
+        catAggMap[catInfo.key].profit = catAggMap[catInfo.key].rev - catAggMap[catInfo.key].cogs;
+        catAggMap[catInfo.key].gm = catAggMap[catInfo.key].rev > 0 ? +((catAggMap[catInfo.key].profit / catAggMap[catInfo.key].rev) * 100).toFixed(1) : 0;
       });
     });
 
@@ -525,6 +613,7 @@ export async function renderDashboard(container) {
     const netRev = Math.max(0, grossRev - (hasItemScope ? 0 : retVal));
     const gp = netRev - fifoCogs;
     const gmPct = netRev > 0 ? ((gp / netRev) * 100).toFixed(1) : '0.0';
+    const collectionPct = grossRev > 0 ? Math.max(0, Math.min(100, Math.round(((grossRev - arDue) / grossRev) * 100))) : 100;
     const opExp = fExp.reduce((a, e) => a + Number(e.amount || 0), 0);
     const netProfit = gp - opExp;
     const avgBasketVal = fSales.length ? Math.round(grossRev / fSales.length) : 0;
@@ -532,6 +621,24 @@ export async function renderDashboard(container) {
     const apDue = fPurchases.reduce((a, p) => a + Number(p.dueAmount || 0), 0);
     const openDels = deliveries.filter(d => d.status !== 'Delivered' && d.status !== 'Failed').length;
     const lowStockCnt = products.filter(p => getProdAtp(p.id, biState.warehouseId) <= Number(p.reorderLevel ?? p.minStock ?? 5)).length;
+    const scopedStockVal = products.reduce((sum, p) => {
+      if (biState.catL1 && resolveCategory(p).key !== biState.catL1) return sum;
+      if (biState.productId && p.id !== biState.productId) return sum;
+      const qty = biState.warehouseId
+        ? Number(p.stock?.[biState.warehouseId] || 0)
+        : warehouses.reduce((s, w) => s + Number(p.stock?.[w.id] || 0), 0);
+      return sum + (qty * Number(p.cost || 0));
+    }, 0);
+
+    // Update Hero Live Pulse Badges
+    const pulseEl = document.getElementById('bi-hero-pulse');
+    if (pulseEl) {
+      pulseEl.innerHTML = `
+        <span class="px-2 py-0.5 rounded-full bg-white/10 text-blue-200 border border-white/15">Collected: <strong>${collectionPct}%</strong></span>
+        ${canMargin() ? `<span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">GM: <strong>${gmPct}%</strong></span>` : ''}
+        ${canPnL() ? `<span class="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 border border-indigo-400/30">Stock Val: <strong>${Utils.formatMoney(scopedStockVal)}</strong></span>` : ''}
+      `;
+    }
 
     document.getElementById('bi-kpis').innerHTML = `
       <div id="kpi-paid" class="kpi-card interactive border-l-4 border-l-blue-600 ${biState.payStatus === 'PAID' ? 'active-filter' : ''}">
@@ -609,10 +716,10 @@ export async function renderDashboard(container) {
           status: 'Settled'
         };
       }
-      const poAmt = Number(po.grandTotal ?? po.total ?? 0);
+      const poTotal = Number(po.grandTotal ?? po.total ?? 0);
       supAggMap[sk].orders += 1;
       supAggMap[sk].qty += (po.items || []).reduce((a, i) => a + Number(i.qty || 0), 0);
-      supAggMap[sk].rev += poAmt;
+      supAggMap[sk].rev += poTotal;
       supAggMap[sk].paid += Number(po.paidAmount || 0);
       supAggMap[sk].due += Number(po.dueAmount || 0);
       supAggMap[sk].avgPo = Math.round(supAggMap[sk].rev / supAggMap[sk].orders);
@@ -626,6 +733,7 @@ export async function renderDashboard(container) {
       status: c.due > 0 ? 'Has Due' : 'Clear'
     }));
     const supRows = Object.values(supAggMap);
+    const catRows = Object.values(catAggMap);
 
     // ==================== CHARTS (COLUMN, LINE, PIE/DONUT, SCATTER, BAR) ====================
     if (window.Chart) {
@@ -641,7 +749,7 @@ export async function renderDashboard(container) {
       fSales.forEach(s => {
         const m = (s.date || '').slice(0, 7) || 'N/A';
         mMap[m] = mMap[m] || { rev: 0, gp: 0, cnt: 0 };
-        const sc = scopedBySaleId.get(s.id) || { rev: Number(s.grandTotal || 0), profit: 0 };
+        const sc = scopedSaleMap.get(s.id) || { rev: Number(s.grandTotal || 0), profit: 0 };
         mMap[m].rev += sc.rev;
         mMap[m].gp += sc.profit;
         mMap[m].cnt += 1;
@@ -695,14 +803,15 @@ export async function renderDashboard(container) {
         }
       });
 
-      // 2. Payment Mix Pie / Doughnut Chart
+      // 2. Payment Mix Pie / Doughnut Chart (with % share tooltip)
       const pMap = {};
       fSales.forEach(s => {
         const k = s.paymentMethod || 'Other';
-        const sc = scopedBySaleId.get(s.id) || { rev: Number(s.grandTotal || 0) };
+        const sc = scopedSaleMap.get(s.id) || { rev: Number(s.grandTotal || 0) };
         pMap[k] = (pMap[k] || 0) + sc.rev;
       });
       const pLabels = Object.keys(pMap);
+      const pTotal = Object.values(pMap).reduce((a, b) => a + b, 0);
       biCharts.pay = new Chart(document.getElementById('bi-ch-pay'), {
         type: biState.payChartMode,
         data: {
@@ -718,7 +827,19 @@ export async function renderDashboard(container) {
           responsive: true,
           maintainAspectRatio: false,
           onHover: pointerHover,
-          plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } } },
+          plugins: {
+            legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  if (!pLabels.length) return 'No Data';
+                  const rawBase = pMap[pLabels[ctx.dataIndex]] || 0;
+                  const pct = pTotal > 0 ? ((rawBase / pTotal) * 100).toFixed(1) : '0.0';
+                  return `${ctx.label}: ${Utils.formatMoney(rawBase)} (${pct}%)`;
+                }
+              }
+            }
+          },
           onClick: (_, els) => { if (els.length && pLabels[els[0].index]) toggleCross('paymentMethod', pLabels[els[0].index]); }
         }
       });
@@ -780,24 +901,18 @@ export async function renderDashboard(container) {
         }
       });
 
-      // 4. Horizontal Bar Chart (Sales by Category — Real Categories + Clickable Cross-Filter)
-      const cMap = {};
-      fSales.forEach(s => {
-        const sc = scopedBySaleId.get(s.id);
-        (sc?.matchedItems || s.items || []).forEach(i => {
-          const cat = resolveProductCategory(prodMap.get(i.productId), i);
-          cMap[cat.key] = (cMap[cat.key] || 0) + Math.max(0, (Number(i.qty) * Number(i.price)) - Number(i.discAmt || 0));
-        });
-      });
-      const cKeys = Object.keys(cMap).sort((a, b) => cMap[b] - cMap[a]).slice(0, 8);
+      // 4. Horizontal Bar Chart (Sales by Category — Real Categories + Easy Full-Row Click Cross-Filter)
+      const cSorted = catRows.slice().sort((a, b) => b.rev - a.rev).slice(0, 8);
+      const cKeys = cSorted.map(c => c.id);
+      const cTotalRev = cSorted.reduce((a, c) => a + c.rev, 0);
       biCharts.cat = new Chart(document.getElementById('bi-ch-cat'), {
         type: 'bar',
         data: {
-          labels: cKeys.length ? cKeys.map(k => getCategoryLabel(k)) : ['No Data'],
+          labels: cSorted.length ? cSorted.map(c => c.name) : ['No Data'],
           datasets: [{
             label: 'Category Sales',
-            data: cKeys.length ? cKeys.map(k => +(cMap[k] / rate).toFixed(2)) : [0],
-            backgroundColor: cKeys.map(k => k === biState.catL1 ? '#047857' : '#10b981'),
+            data: cSorted.length ? cSorted.map(c => +(c.rev / rate).toFixed(2)) : [0],
+            backgroundColor: cSorted.map(c => c.id === biState.catL1 ? '#047857' : '#10b981'),
             borderRadius: 6
           }]
         },
@@ -807,7 +922,19 @@ export async function renderDashboard(container) {
           maintainAspectRatio: false,
           interaction: { mode: 'index', axis: 'y', intersect: false },
           onHover: pointerHover,
-          plugins: { legend: { display: false } },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  const item = cSorted[ctx.dataIndex];
+                  if (!item) return 'No Data';
+                  const pct = cTotalRev > 0 ? ((item.rev / cTotalRev) * 100).toFixed(1) : '0.0';
+                  return `${item.name}: ${Utils.formatMoney(item.rev)} (${pct}% • ${item.qty} pcs)`;
+                }
+              }
+            }
+          },
           onClick: (_, els) => {
             if (els.length && cKeys[els[0].index]) {
               toggleCross('catL1', cKeys[els[0].index]);
@@ -816,17 +943,18 @@ export async function renderDashboard(container) {
         }
       });
 
-      // 5. Column Bar Chart (Sales by Branch / Warehouse)
+      // 5. Column Bar Chart (Sales by Branch / Warehouse — Full-Column Click Cross-Filter)
       const wMap = {};
       warehouses.forEach(w => { wMap[w.id] = 0; });
       fSales.forEach(s => {
-        const sc = scopedBySaleId.get(s.id);
+        const sc = scopedSaleMap.get(s.id);
         (sc?.matchedItems || s.items || []).forEach(i => {
           const wid = i.warehouseId || s.warehouseId;
           if (wid) wMap[wid] = (wMap[wid] || 0) + Math.max(0, (Number(i.qty) * Number(i.price)) - Number(i.discAmt || 0));
         });
       });
       const wKeys = Object.keys(wMap);
+      const wTotalRev = Object.values(wMap).reduce((a, b) => a + b, 0);
       biCharts.wh = new Chart(document.getElementById('bi-ch-wh'), {
         type: 'bar',
         data: {
@@ -843,7 +971,20 @@ export async function renderDashboard(container) {
           maintainAspectRatio: false,
           interaction: { mode: 'index', axis: 'x', intersect: false },
           onHover: pointerHover,
-          plugins: { legend: { display: false } },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  const wid = wKeys[ctx.dataIndex];
+                  const val = wMap[wid] || 0;
+                  const pct = wTotalRev > 0 ? ((val / wTotalRev) * 100).toFixed(1) : '0.0';
+                  const fullName = warehouses.find(w => w.id === wid)?.name || ctx.label;
+                  return `${fullName}: ${Utils.formatMoney(val)} (${pct}%)`;
+                }
+              }
+            }
+          },
           onClick: (_, els) => {
             if (els.length && wKeys[els[0].index]) {
               toggleCross('warehouseId', wKeys[els[0].index]);
@@ -868,6 +1009,8 @@ export async function renderDashboard(container) {
         statusOpts.push('<option value="Has Due">Has Due (A/R)</option><option value="Clear">Clear</option>');
       } else if (biState.activeTab === 'suppliers') {
         statusOpts.push('<option value="Payable Due">Payable Due (A/P)</option><option value="Settled">Settled</option>');
+      } else if (biState.activeTab === 'categories') {
+        statusOpts.push('<option value="PROF">Profitable (GM &gt; 0)</option>');
       } else {
         statusOpts.push('<option value="LOW">Low ATP (&le;5)</option><option value="OK">In Stock</option>');
       }
@@ -928,6 +1071,19 @@ export async function renderDashboard(container) {
           if (biState.tableStatus && r.paymentStatus !== biState.tableStatus) return false;
           return !q || `${r.invoiceNo} ${r.customerName} ${r.date} ${r.stage} ${r.paymentMethod}`.toLowerCase().includes(q);
         });
+      } else if (biState.activeTab === 'categories') {
+        crossKey = 'catL1';
+        cols = [
+          { key: 'name', label: 'Category Name' },
+          { key: 'orders', label: 'Line Hits', num: true },
+          { key: 'qty', label: 'Units Sold', num: true },
+          { key: 'rev', label: 'Net Revenue', num: true },
+          ...(canMargin() ? [{ key: 'profit', label: 'FIFO Profit', num: true }, { key: 'gm', label: 'GM %', num: true }] : [])
+        ];
+        rows = catRows.filter(r => {
+          if (biState.tableStatus === 'PROF' && r.profit <= 0) return false;
+          return !q || r.name.toLowerCase().includes(q);
+        });
       } else {
         crossKey = 'supplierId';
         cols = [
@@ -956,7 +1112,7 @@ export async function renderDashboard(container) {
 
       document.getElementById('bi-tbl-meta').innerHTML = `
         <span>Showing <strong>${sliced.length}</strong> of <strong>${sorted.length}</strong> matching rows • Sorted by <strong class="text-blue-700">${cols.find(c => c.key === biState.sortBy)?.label || biState.sortBy} (${biState.sortDir.toUpperCase()})</strong></span>
-        <span class="text-slate-400">${crossKey ? 'Click any row to cross-filter charts above' : 'Click column headers to sort'}</span>
+        <span class="text-slate-400">${crossKey ? 'Click any row to cross-filter charts above' : 'Click any voucher row to inspect items'}</span>
       `;
 
       document.getElementById('bi-tbl-head').innerHTML = `
@@ -1007,7 +1163,7 @@ export async function renderDashboard(container) {
             };
 
             return `
-              <tr data-bi-row="${esc(r.id)}" class="${crossKey ? 'clickable-row' : 'hover:bg-slate-50'} ${isSelected ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : ''}">
+              <tr data-bi-row="${esc(r.id)}" class="clickable-row ${isSelected ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : ''}">
                 <td class="p-2.5 text-center"><span class="badge ${rankBadge}">${idx + 1}</span></td>
                 ${cols.map(renderCell).join('')}
               </tr>`;
@@ -1022,11 +1178,15 @@ export async function renderDashboard(container) {
         };
       });
 
-      if (crossKey) {
-        tbody.querySelectorAll('[data-bi-row]').forEach(tr => {
-          tr.onclick = () => toggleCross(crossKey, tr.dataset.biRow);
-        });
-      }
+      tbody.querySelectorAll('[data-bi-row]').forEach(tr => {
+        tr.onclick = () => {
+          if (biState.activeTab === 'vouchers') {
+            openVoucherQuickModal(tr.dataset.biRow);
+          } else if (crossKey) {
+            toggleCross(crossKey, tr.dataset.biRow);
+          }
+        };
+      });
     };
 
     renderExplorerTable();
@@ -1093,10 +1253,9 @@ export async function renderDashboard(container) {
       paymentMethod: '', month: '', payStatus: '', productId: '', customerId: '',
       tableSearch: '', tableStatus: ''
     });
-    ['bi-wh', 'bi-cat', 'bi-emp', 'bi-sup', 'bi-tbl-search'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.value = '';
-    });
+    syncSlicerInputs();
+    const searchEl = document.getElementById('bi-tbl-search');
+    if (searchEl) searchEl.value = '';
     document.getElementById('bi-per').value = 'ALL';
     document.getElementById('bi-cust-dates').classList.add('hidden');
     renderBI();
