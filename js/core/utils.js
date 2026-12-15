@@ -19,6 +19,64 @@ function stripPrintMmk(html) {
   });
 }
 
+function formatPrintTotalsCard(cleanTotalsHTML, accent = '#1e40af') {
+  const raw = String(cleanTotalsHTML || '').trim();
+  if (!raw) return '';
+
+  const divMatches = [...raw.matchAll(/<div[^>]*>([\s\S]*?)<\/div>/gi)];
+  if (!divMatches.length) {
+    return `<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 16px; text-align:right; font-size:12px; line-height:1.65;">${raw}</div>`;
+  }
+
+  const rowsHtml = [];
+  for (const m of divMatches) {
+    const plain = m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!plain) continue;
+    const colonIdx = plain.indexOf(':');
+    if (colonIdx === -1) {
+      rowsHtml.push(`<div style="padding:3px 0; text-align:right; font-weight:700; color:#0f172a;">${m[1]}</div>`);
+      continue;
+    }
+    const label = plain.slice(0, colonIdx).trim();
+    const val = plain.slice(colonIdx + 1).trim();
+    const isTotal = /^(grand\s*)?total$/i.test(label);
+    const isDiscOrPaid = /disc|paid/i.test(label);
+    const isDue = /due|balance/i.test(label);
+    const isZeroDue = isDue && /^0(\.00)?$/.test(val.replace(/,/g, ''));
+
+    if (isTotal) {
+      rowsHtml.push(`
+        <div style="display:flex; justify-content:space-between; align-items:baseline; gap:20px; border-top:2px solid ${accent}; margin-top:7px; padding-top:8px;">
+          <span style="font-weight:800; color:#0f172a; font-size:12px; text-transform:uppercase; letter-spacing:0.03em;">${label}</span>
+          <span style="font-size:16px; font-weight:800; color:${accent};">${val}</span>
+        </div>`);
+    } else if (isDiscOrPaid) {
+      rowsHtml.push(`
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:20px; padding:3px 0; color:#047857;">
+          <span>${label}</span>
+          <span style="font-weight:700;">${val}</span>
+        </div>`);
+    } else if (isDue) {
+      rowsHtml.push(`
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:20px; padding:3px 0; color:${isZeroDue ? '#64748b' : '#b91c1c'};">
+          <span style="font-weight:${isZeroDue ? '500' : '700'};">${label}</span>
+          <span style="font-weight:${isZeroDue ? '600' : '800'};">${val}</span>
+        </div>`);
+    } else {
+      rowsHtml.push(`
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:20px; padding:3px 0; color:#475569;">
+          <span>${label}</span>
+          <span style="font-weight:700; color:#0f172a;">${val}</span>
+        </div>`);
+    }
+  }
+
+  return `
+    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 16px; font-size:11.5px; line-height:1.5;">
+      ${rowsHtml.join('')}
+    </div>`;
+}
+
 function injectDocPageStyle(pc = {}, isThermal = false) {
   let styleEl = document.getElementById('erp-dynamic-page-style');
   if (!styleEl) {
@@ -549,6 +607,10 @@ export const Utils = {
           </div>`;
       }
 
+      const hasTerms = Boolean(pc.termsText && String(pc.termsText).trim());
+      const hasBank = Boolean(pc.showBankInfo && settings.bankInfo && String(settings.bankInfo).trim());
+      const totalsCardHTML = formatPrintTotalsCard(cleanTotalsHTML, accent);
+
       area.innerHTML = `
         <div class="print-a4" style="--print-accent:${accent}; font-size:${fontSize}px; padding:0;">
           ${letterheadBlock}
@@ -573,22 +635,29 @@ export const Utils = {
 
           ${cleanBodyHTML}
 
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-top:16px; gap:16px; page-break-inside:avoid;">
-            <div style="flex:1; font-size:10.5px; color:#475569;">
-              ${pc.showBankInfo && settings.bankInfo ? `<div style="margin-bottom:6px;"><strong>Payment Details:</strong><br/>${this.nl2br(settings.bankInfo)}</div>` : ''}
-              ${pc.termsText ? `<div><strong>Terms &amp; Conditions:</strong><br/>${this.nl2br(pc.termsText)}</div>` : ''}
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-top:18px; gap:20px; page-break-inside:avoid;">
+            <div style="flex:1; min-width:0;">
+              ${hasTerms ? `
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:11px 14px; font-size:11px; color:#475569; line-height:1.55;">
+                  <div style="font-size:10px; font-weight:800; color:#334155; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:4px;">TERMS &amp; CONDITIONS</div>
+                  <div>${this.nl2br(pc.termsText)}</div>
+                </div>` : ''}
+              ${hasBank ? `
+                <div style="${hasTerms ? 'margin-top:10px;' : ''} font-size:11px; color:#475569; line-height:1.5;">
+                  <strong style="color:#0f172a;">Bank Account:</strong> ${this.nl2br(settings.bankInfo)}
+                </div>` : ''}
             </div>
-            <div style="min-width:230px; text-align:right; font-size:12px; line-height:1.65;">${cleanTotalsHTML}</div>
+            ${totalsCardHTML ? `<div style="min-width:255px; max-width:300px; shrink-0;">${totalsCardHTML}</div>` : ''}
           </div>
 
           ${pc.showSignatures !== false ? `
-            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:28px; margin-top:${sigGapPx}px; text-align:center; font-size:11px; page-break-inside:avoid;">
-              <div style="border-top:1px solid #475569; padding-top:6px;">Prepared By</div>
-              <div style="border-top:1px solid #475569; padding-top:6px;">Approved By</div>
-              <div style="border-top:1px solid #475569; padding-top:6px;">Received / Customer Sign</div>
+            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:32px; margin-top:${sigGapPx}px; text-align:center; font-size:11px; font-weight:600; color:#334155; page-break-inside:avoid;">
+              <div style="border-top:1px solid #cbd5e1; padding-top:7px;">Prepared By</div>
+              <div style="border-top:1px solid #cbd5e1; padding-top:7px;">Approved By</div>
+              <div style="border-top:1px solid #cbd5e1; padding-top:7px;">Received / Customer Sign</div>
             </div>` : ''}
 
-          <p style="text-align:center; margin-top:20px; font-size:10.5px; color:#64748b;">${pc.footerNote || ''}</p>
+          ${pc.footerNote ? `<p style="text-align:center; margin-top:22px; font-size:10.5px; color:#94a3b8;">${pc.footerNote}</p>` : ''}
         </div>`;
     }
     setTimeout(() => window.print(), 150);
