@@ -6,6 +6,19 @@ const MODAL_SIZES = {
   xl: 'max-w-5xl'
 };
 
+function toAsciiDigits(str) {
+  return String(str || '').replace(/[\u1040-\u1049]/g, ch => String(ch.charCodeAt(0) - 0x1040));
+}
+
+function stripPrintMmk(html) {
+  return String(html || '').replace(/>([^<]+)</g, (_full, text) => {
+    const cleaned = text
+      .replace(/(\d[\d,.]*)\s*MMK\b/gi, '$1')
+      .replace(/\bMMK\s*(\d[\d,.]*)/gi, '$1');
+    return `>${cleaned}<`;
+  });
+}
+
 function injectDocPageStyle(pc = {}, isThermal = false) {
   let styleEl = document.getElementById('erp-dynamic-page-style');
   if (!styleEl) {
@@ -19,6 +32,7 @@ function injectDocPageStyle(pc = {}, isThermal = false) {
     return;
   }
 
+  const accent = pc.accentColor || '#1e40af';
   const sizeMap = {
     A4: 'A4',
     A5: 'A5',
@@ -34,9 +48,38 @@ function injectDocPageStyle(pc = {}, isThermal = false) {
   styleEl.textContent = `
     @media print {
       @page { size: ${pageSize}; margin: ${mt}mm ${mr}mm ${mb}mm ${ml}mm; }
-      #print-area table { width: 100%; border-collapse: collapse; margin-top: 6px; }
-      #print-area th, #print-area td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
-      #print-area th { background: #f8fafc; font-weight: 700; }
+      #print-area .print-a4 { --print-accent: ${accent}; font-variant-numeric: tabular-nums; }
+      #print-area .print-a4 table { width: 100%; border-collapse: collapse; margin-top: 12px; border: none !important; }
+      #print-area .print-a4 thead th {
+        background: transparent !important;
+        color: ${accent} !important;
+        border-top: none !important;
+        border-left: none !important;
+        border-right: none !important;
+        border-bottom: 2px solid ${accent} !important;
+        padding: 8px 6px !important;
+        font-weight: 700 !important;
+        font-size: 10.5px !important;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      #print-area .print-a4 tbody td {
+        background: transparent !important;
+        border-top: none !important;
+        border-left: none !important;
+        border-right: none !important;
+        border-bottom: 1px solid #e2e8f0 !important;
+        padding: 9px 6px !important;
+        vertical-align: top;
+        line-height: 1.45;
+      }
+      #print-area .print-a4 tbody tr:last-child td {
+        border-bottom: 1.5px solid #cbd5e1 !important;
+      }
+      #print-area .print-a4 thead th:first-child,
+      #print-area .print-a4 tbody td:first-child { padding-left: 2px !important; }
+      #print-area .print-a4 thead th:last-child,
+      #print-area .print-a4 tbody td:last-child { padding-right: 2px !important; }
     }
   `;
 }
@@ -206,16 +249,20 @@ export const Utils = {
     };
 
     const renderShortlist = (queryStr) => {
-      const q = String(queryStr || '').trim().toLowerCase();
-      if (!q) {
+      const normalized = toAsciiDigits(queryStr).trim().toLowerCase();
+      if (!normalized) {
         lastHits = [];
         closeDropdown();
         return;
       }
-      const tokens = q.split(/\s+/).filter(Boolean);
+      const tokens = normalized.split(/\s+/).filter(Boolean);
       const hits = pool.filter(p => {
-        const hay = `${p.sku || ''} ${p.name || ''} ${p.barcode || ''} ${p.category || ''}`.toLowerCase();
-        return tokens.every(tok => hay.includes(tok));
+        const hay = toAsciiDigits(`${p.sku || ''} ${p.name || ''} ${p.barcode || ''} ${p.category || ''}`).toLowerCase();
+        const compactHay = hay.replace(/[^a-z0-9\u1000-\u109f]/g, '');
+        return tokens.every(tok => {
+          const compactTok = tok.replace(/[^a-z0-9\u1000-\u109f]/g, '');
+          return hay.includes(tok) || (compactTok && compactHay.includes(compactTok));
+        });
       }).slice(0, 25);
       lastHits = hits;
 
@@ -450,6 +497,9 @@ export const Utils = {
     const area = document.getElementById('print-area');
     if (!area) return;
 
+    const cleanBodyHTML = stripPrintMmk(bodyHTML);
+    const cleanTotalsHTML = stripPrintMmk(totalsHTML);
+
     injectDocPageStyle(pc, isThermal);
 
     if (isThermal) {
@@ -467,8 +517,8 @@ export const Utils = {
             <div><strong>Date:</strong> ${date}</div>
             <div><strong>${partyTitle}:</strong> ${partyName}</div>
           </div>
-          ${bodyHTML}
-          <div style="margin-top:8px; text-align:right;">${totalsHTML}</div>
+          ${cleanBodyHTML}
+          <div style="margin-top:8px; text-align:right;">${cleanTotalsHTML}</div>
           <p style="text-align:center; margin-top:10px; font-size:10px;">${pc.footerNote || ''}</p>
         </div>`;
     } else {
@@ -504,7 +554,7 @@ export const Utils = {
       }
 
       area.innerHTML = `
-        <div class="print-a4" style="font-size:${fontSize}px; padding:0;">
+        <div class="print-a4" style="--print-accent:${accent}; font-size:${fontSize}px; padding:0;">
           ${letterheadBlock}
           ${dividerHtml}
 
@@ -525,14 +575,14 @@ export const Utils = {
             </div>
           </div>
 
-          ${bodyHTML}
+          ${cleanBodyHTML}
 
           <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-top:16px; gap:16px; page-break-inside:avoid;">
             <div style="flex:1; font-size:10.5px; color:#475569;">
               ${pc.showBankInfo && settings.bankInfo ? `<div style="margin-bottom:6px;"><strong>Payment Details:</strong><br/>${this.nl2br(settings.bankInfo)}</div>` : ''}
               ${pc.termsText ? `<div><strong>Terms &amp; Conditions:</strong><br/>${this.nl2br(pc.termsText)}</div>` : ''}
             </div>
-            <div style="min-width:230px; text-align:right; font-size:12px;">${totalsHTML}</div>
+            <div style="min-width:230px; text-align:right; font-size:12px; line-height:1.65;">${cleanTotalsHTML}</div>
           </div>
 
           ${pc.showSignatures !== false ? `
@@ -555,6 +605,8 @@ export const Utils = {
     if (!area) return;
 
     injectDocPageStyle({ paperSize: 'A4', marginTopMm: 8, marginRightMm: 8, marginBottomMm: 8, marginLeftMm: 8 }, false);
+
+    const codStr = stripPrintMmk(`<span>${this.formatMoney(delivery.codAmount || 0)}</span>`).replace(/<\/?span>/g, '');
 
     area.innerHTML = `
       <div class="print-a4" style="border:2px solid #0f172a; padding:16px; font-size:12px;">
@@ -580,7 +632,7 @@ export const Utils = {
             <div><strong>Ref Invoice:</strong> ${delivery.refDocNo || 'Standalone'}</div>
             <div><strong>Date:</strong> ${delivery.date || this.today()}</div>
             <div><strong>Method:</strong> ${delivery.method || '-'} | <strong>Driver:</strong> ${delivery.driverName || '-'}</div>
-            <div><strong>Pieces:</strong> ${delivery.pieces || 1} | <strong>COD:</strong> ${this.formatMoney(delivery.codAmount || 0)}</div>
+            <div><strong>Pieces:</strong> ${delivery.pieces || 1} | <strong>COD:</strong> ${codStr}</div>
           </div>
         </div>
         <table>
