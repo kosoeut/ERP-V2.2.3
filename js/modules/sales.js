@@ -87,15 +87,28 @@ const getTierUnitPrice = (prod, tierId) => {
   return custom > 0 ? { price: custom, isCustom: true } : { price: Number(prod?.price || 0), isCustom: false };
 };
 
+// BOM-aware stock adjustment: BOM products adjust their underlying Component Parts
 async function adjustStock(items, multiplier) {
   const allProds = await DB.getAll('products');
   for (const it of (items || [])) {
     const qty = Number(it.deliveredQty !== undefined ? it.deliveredQty : it.qty) || 0;
-    if (qty <= 0) continue;
+    if (qty <= 0 || !it.warehouseId) continue;
     const p = allProds.find(x => x.id === it.productId);
-    if (p && it.warehouseId) {
+    if (!p) continue;
+
+    if (p.type === 'bom' && Array.isArray(p.bom) && p.bom.length) {
+      for (const comp of p.bom) {
+        const raw = allProds.find(x => x.id === comp.productId);
+        const partQty = Number(comp.qty || 0) * qty;
+        if (raw && partQty > 0) {
+          raw.stock = raw.stock || {};
+          raw.stock[it.warehouseId] = Math.max(0, Number(raw.stock[it.warehouseId] || 0) + (multiplier * partQty));
+          await DB.save('products', raw);
+        }
+      }
+    } else {
       p.stock = p.stock || {};
-      p.stock[it.warehouseId] = Number(p.stock[it.warehouseId] || 0) + (multiplier * qty);
+      p.stock[it.warehouseId] = Math.max(0, Number(p.stock[it.warehouseId] || 0) + (multiplier * qty));
       await DB.save('products', p);
     }
   }
@@ -164,6 +177,14 @@ async function rollbackDeliveryAndSync(delivery) {
       for (const di of delItems) {
         let rem = Number(di.qty || 0);
         if (rem <= 0) continue;
+        if (di.fromBomName && di.lineIndex !== undefined && sale.items[di.lineIndex]) {
+          const ln = sale.items[di.lineIndex];
+          const decSets = Number(di.bomSetQty || 0);
+          if (decSets > 0) {
+            ln.deliveredQty = Math.max(0, Number(ln.deliveredQty || 0) - decSets);
+          }
+          continue;
+        }
         if (di.lineIndex !== undefined && sale.items[di.lineIndex]?.productId === di.productId) {
           const ln = sale.items[di.lineIndex];
           const dec = Math.min(Number(ln.deliveredQty || 0), rem);
@@ -199,16 +220,17 @@ function buildBomPartsListHtml(bomProd, qty, allProducts, warehouses) {
     const raw = allProducts.find(x => x.id === comp.productId);
     const needQty = +(Number(comp.qty || 0) * sets).toFixed(2);
     const totalStk = warehouses.reduce((s, w) => s + Number(raw?.stock?.[w.id] || 0), 0);
-    return `<div class="flex justify-between gap-2 text-[10px] leading-tight"><span class="truncate text-purple-900">• ${raw?.name || comp.productId}</span><span class="whitespace-nowrap ${totalStk < needQty ? 'text-rose-600 font-bold' : 'text-slate-500'}">×${needQty} (Stk: ${totalStk})</span></div>`;
+    return `<div class="flex justify-between gap-2 text-[10px] leading-tight"><span class="truncate text-purple-900">• ${raw?.name || comp.productId}</span><span class="whitespace-nowrap ${totalStk < needQty ? 'text-rose-600 font-bold' : 'text-slate-500'}">×${needQty} (Part Stk: ${totalStk})</span></div>`;
   }).join('');
 }
 
-function buildBomPreviewBox(bomProd, qty, idx, prefix, allProducts, warehouses) {
+// Read-only BOM preview on SO (Explodes automatically when generating Picklist & WMS Dispatch)
+function buildBomPreviewBox(bomProd, qty, idx, prefix, allProducts, warehouses, allowExplodeBtn = false) {
   if (!bomProd || bomProd.type !== 'bom' || !(bomProd.bom || []).length) return '';
   return `<div class="mt-1 p-1.5 rounded-lg bg-purple-50 border border-purple-200 space-y-0.5">
     <div class="flex justify-between items-center gap-2">
-      <span class="text-[10px] font-bold text-purple-800 uppercase"><i class="fa-solid fa-layer-group mr-1"></i>BOM (${bomProd.bom.length})</span>
-      <button type="button" data-${prefix}-explode="${idx}" class="px-1.5 py-0.5 bg-purple-600 hover:bg-purple-700 text-white rounded text-[10px] font-semibold">Explode</button>
+      <span class="text-[10px] font-bold text-purple-800 uppercase"><i class="fa-solid fa-layer-group mr-1"></i>BOM (${bomProd.bom.length} Parts → Auto-Explodes at Picklist/WMS)</span>
+      ${allowExplodeBtn ? `<button type="button" data-${prefix}-explode="${idx}" class="px-1.5 py-0.5 bg-purple-600 hover:bg-purple-700 text-white rounded text-[10px] font-semibold">Explode</button>` : ''}
     </div>
     <div id="${prefix}-bom-parts-${idx}" class="space-y-0.5">${buildBomPartsListHtml(bomProd, qty, allProducts, warehouses)}</div>
   </div>`;
@@ -282,10 +304,11 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
           </thead>
           <tbody class="divide-y">
             ${f.normalized.map(i => {
+              const pObj = products.find(p => p.id === i.productId);
               const lNet = Math.max(0, (i.qty * Number(i.price)) - Number(i.discAmt || 0));
               const rem = Math.max(0, i.qty - i.deliveredQty);
               const lSt = i.deliveredQty <= 0 ? '<span class="badge bg-amber-100 text-amber-800">Reserved</span>' : rem > 0 ? '<span class="badge bg-blue-100 text-blue-700">Partial</span>' : '<span class="badge bg-emerald-100 text-emerald-700">Delivered ✓</span>';
-              return `<tr class="${rem > 0 ? 'bg-amber-50/40' : ''}"><td class="p-2 font-semibold">${i.name}</td><td class="p-2"><span class="badge bg-slate-100">${i.warehouseName || '-'}</span></td><td class="p-2 text-right font-bold">${i.qty}</td><td class="p-2 text-right font-bold text-emerald-700">${i.deliveredQty}</td><td class="p-2 text-right font-bold ${rem > 0 ? 'text-rose-600' : 'text-slate-400'}">${rem}</td><td class="p-2 text-center">${lSt}</td><td class="p-2 text-right">${Utils.formatMoney(i.price)}</td><td class="p-2 text-right font-bold">${Utils.formatMoney(lNet)}</td></tr>`;
+              return `<tr class="${rem > 0 ? 'bg-amber-50/40' : ''}"><td class="p-2 font-semibold">${i.name}${pObj?.type === 'bom' ? ' <span class="badge bg-purple-100 text-purple-700 text-[10px]">BOM</span>' : ''}</td><td class="p-2"><span class="badge bg-slate-100">${i.warehouseName || '-'}</span></td><td class="p-2 text-right font-bold">${i.qty}</td><td class="p-2 text-right font-bold text-emerald-700">${i.deliveredQty}</td><td class="p-2 text-right font-bold ${rem > 0 ? 'text-rose-600' : 'text-slate-400'}">${rem}</td><td class="p-2 text-center">${lSt}</td><td class="p-2 text-right">${Utils.formatMoney(i.price)}</td><td class="p-2 text-right font-bold">${Utils.formatMoney(lNet)}</td></tr>`;
             }).join('')}
           </tbody>
         </table>
@@ -345,7 +368,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
   if (pickBtn) {
     pickBtn.onclick = async () => {
       try {
-        const pk = await StockControl.createPicklistFromSale(s, warehouses);
+        const pk = await StockControl.createPicklistFromSale(s, warehouses, [], products);
         Utils.toast(`Picklist ${pk.pickNo} created! Opening Picklists...`);
         await window.ERP?.refreshWmsBadges?.();
         Utils.closeModal();
@@ -401,7 +424,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
                 ${f.normalized.map((it, idx) => {
                   const rem = Math.max(0, it.qty - it.deliveredQty);
                   const prod = products.find(p => p.id === it.productId);
-                  return `<tr class="${rem === 0 ? 'opacity-50' : ''}"><td class="p-2 font-semibold">${it.name}</td><td class="p-2"><select data-pdwh="${idx}" class="input-field text-xs py-1" ${rem === 0 ? 'disabled' : ''}>${warehouses.map(w => `<option value="${w.id}" ${w.id === it.warehouseId ? 'selected' : ''}>${w.code || w.name} (Stk: ${Number(prod?.stock?.[w.id] || 0)})</option>`).join('')}</select></td><td class="p-2 text-right">${it.qty}</td><td class="p-2 text-right font-bold text-rose-600">${rem}</td><td class="p-2"><input type="number" min="0" max="${rem}" step="any" value="${rem}" data-pdq="${idx}" class="input-field line-qty-input text-xs py-1 mx-auto" ${rem === 0 ? 'disabled' : ''}></td></tr>`;
+                  return `<tr class="${rem === 0 ? 'opacity-50' : ''}"><td class="p-2 font-semibold">${it.name}${prod?.type === 'bom' ? ' <span class="badge bg-purple-100 text-purple-700 text-[10px]">BOM → Parts</span>' : ''}</td><td class="p-2"><select data-pdwh="${idx}" class="input-field text-xs py-1" ${rem === 0 ? 'disabled' : ''}>${warehouses.map(w => `<option value="${w.id}" ${w.id === it.warehouseId ? 'selected' : ''}>${w.code || w.name}</option>`).join('')}</select></td><td class="p-2 text-right">${it.qty}</td><td class="p-2 text-right font-bold text-rose-600">${rem}</td><td class="p-2"><input type="number" min="0" max="${rem}" step="any" value="${rem}" data-pdq="${idx}" class="input-field line-qty-input text-xs py-1 mx-auto" ${rem === 0 ? 'disabled' : ''}></td></tr>`;
                 }).join('')}
               </tbody>
             </table>
@@ -430,53 +453,32 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
         try {
           const dispDate = document.getElementById('pd-date').value || Utils.today();
           const dispNote = document.getElementById('pd-note').value.trim();
-          const dispatchLines = [], freshProds = await DB.getAll('products');
+          const lines = [];
           for (const el of document.querySelectorAll('[data-pdq]')) {
             const idx = Number(el.dataset.pdq), dq = Number(el.value || 0);
             if (dq <= 0) continue;
             const orig = f.normalized[idx], rem = Math.max(0, orig.qty - orig.deliveredQty);
             if (dq > rem) return Utils.toast(`Max remaining is ${rem} for ${orig.name}`, 'error');
             const whId = document.querySelector(`[data-pdwh="${idx}"]`).value;
-            BranchGuard.assertWarehouseAccess(whId);
-            const prod = freshProds.find(p => p.id === orig.productId);
-            if (Number(prod?.stock?.[whId] || 0) < dq) return Utils.toast(`Insufficient stock for ${orig.name}`, 'error');
-            dispatchLines.push({ lineIndex: idx, productId: orig.productId, sku: prod?.sku || orig.sku || '', name: orig.name, warehouseId: whId, warehouseName: warehouses.find(w => w.id === whId)?.name || whId, qty: dq, cost: prod?.cost || 0 });
+            lines.push({ lineIndex: idx, qty: dq, binId: '' });
+            if (whId && whId !== orig.warehouseId) {
+              s.items[idx].warehouseId = whId;
+              s.items[idx].warehouseName = warehouses.find(w => w.id === whId)?.name || whId;
+            }
           }
-          if (!dispatchLines.length) return Utils.toast('Enter delivery qty for at least one item', 'error');
+          if (!lines.length) return Utils.toast('Enter delivery qty for at least one item', 'error');
 
-          const delNo = Utils.genDocNo('DEL');
-          let batchCogs = 0; const batchBreakdown = [];
-          for (const dl of dispatchLines) {
-            const fRes = await FIFO.consume({ productId: dl.productId, warehouseId: dl.warehouseId, qty: dl.qty, fallbackCost: dl.cost });
-            batchCogs += fRes.totalCost; batchBreakdown.push(...fRes.breakdown); dl.cost = fRes.avgUnitCost;
-            const p = freshProds.find(x => x.id === dl.productId);
-            if (p) { p.stock[dl.warehouseId] = Number(p.stock[dl.warehouseId] || 0) - dl.qty; await DB.save('products', p); }
-            f.normalized[dl.lineIndex].deliveredQty += dl.qty;
-            f.normalized[dl.lineIndex].fifoLineCost = Number(f.normalized[dl.lineIndex].fifoLineCost || 0) + fRes.totalCost;
-            await WMSEngine.logMovement({
-              type: 'OUT', date: dispDate, warehouseId: dl.warehouseId, warehouseName: dl.warehouseName,
-              product: p || { id: dl.productId, name: dl.name, sku: dl.sku }, qty: dl.qty,
-              refType: 'SO', refDocNo: `${s.invoiceNo} (${delNo})`, note: dispNote || `Dispatched to ${s.customerName}`
-            });
-          }
-          const newSt = getFulfillmentStats(f.normalized);
-          s.items = f.normalized;
-          s.deliveryStatus = newSt.status;
-          s.orderStage = 'Shipped';
-          s.fifoCogs = Number(s.fifoCogs || 0) + batchCogs;
-          s.fifoBreakdown = [...(s.fifoBreakdown || []), ...batchBreakdown];
-          await DB.save('sales', s);
-
-          await DB.save('deliveries', {
-            deliveryNo: delNo, trackingNo: `AWB${Date.now().toString().slice(-8)}`,
+          const targetWhId = document.querySelector('[data-pdwh]')?.value || s.warehouseId;
+          const res = await WMSEngine.dispatchForSO({
+            saleId: s.id,
+            warehouseId: targetWhId,
             date: dispDate,
-            refDocNo: s.invoiceNo, customerName: s.customerName, customerPhone: '', address: s.deliveryAddress || '',
-            method: document.getElementById('pd-meth').value.trim(), driverName: document.getElementById('pd-drv').value.trim(),
-            deliveryFee: 0, codAmount: Number(s.dueAmount || 0), pieces: dispatchLines.reduce((a, x) => a + x.qty, 0),
-            weightKg: 1, status: 'Dispatched', items: dispatchLines, fifoCogs: batchCogs, fifoBreakdown: batchBreakdown,
-            notes: dispNote
+            driverName: document.getElementById('pd-drv').value.trim(),
+            method: document.getElementById('pd-meth').value.trim(),
+            note: dispNote,
+            lines
           });
-          Utils.closeModal(); Utils.toast(`Dispatched ${delNo} & synced to WMS!`);
+          Utils.closeModal(); Utils.toast(`Dispatched ${res.delivery.deliveryNo} & synced to WMS!`);
           await window.ERP?.refreshWmsBadges?.();
           onRefresh();
         } catch (err) { Utils.toast(`Dispatch failed: ${err.message}`, 'error'); }
@@ -486,7 +488,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
 }
 
 /* =========================================================
-1. PROFESSIONAL SALES ORDERS (COMPACT + PRICE TIER + BLANK KEYWORD PICKER + INCLUSIVE/EXCLUSIVE TAX)
+1. PROFESSIONAL SALES ORDERS (SELLS PRODUCT + BOM ONLY, NO PART/RAW)
    ========================================================= */
 export async function renderSales(container) {
   const [allSales, customers, tiers, products, allWarehouses, promos, taxTiers, payTerms, payMethods, picklists, deliveries, settingsList] = await Promise.all([
@@ -500,6 +502,9 @@ export async function renderSales(container) {
   const settings = settingsList[0] || {};
   const loyaltyCfg = LoyaltyEngine.getConfig(settings);
   const activePromos = promos.filter(p => p.active !== false);
+
+  // Sellable items: Standard Products + BOM Products only (exclude Part / Raw)
+  const sellableProducts = products.filter(p => p.type !== 'part');
 
   const totalRev = sales.reduce((a, s) => a + Number(s.grandTotal || 0), 0);
   const totalDue = sales.reduce((a, s) => a + Number(s.dueAmount || 0), 0);
@@ -579,7 +584,6 @@ export async function renderSales(container) {
 
     Utils.openModal(existing ? `Edit Sales Order: ${so.invoiceNo}` : 'New Sales Order', `
       <form id="f-so" class="space-y-2.5 text-xs" novalidate>
-        <!-- Row 1: Compact 5-Col Order Header (includes Price Tier) -->
         <div class="grid grid-cols-2 md:grid-cols-5 gap-2">
           <div><label class="text-[11px] font-semibold text-slate-600 block mb-0.5">Order Date</label><input id="so-date" type="date" class="input-field text-xs py-1.5" value="${so.date}"></div>
           <div><label class="text-[11px] font-semibold text-slate-600 block mb-0.5">Customer / Member</label><select id="so-cust" class="input-field text-xs py-1.5">${customers.map(c => {
@@ -595,9 +599,7 @@ export async function renderSales(container) {
         <div id="so-credit-banner" class="hidden px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border"></div>
         <div id="so-stock-alert" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-700 text-[11px] font-semibold"></div>
 
-        <!-- Unified Compact Line Items Card (Single Top Bar + Table + Bottom Scan/Add Bar) -->
         <div class="border border-slate-200 rounded-xl overflow-hidden bg-white">
-          <!-- Single Compact Header Bar -->
           <div class="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="font-bold text-slate-700"><i class="fa-solid fa-boxes-stacked mr-1 text-blue-600"></i>Line Items</span>
@@ -610,12 +612,11 @@ export async function renderSales(container) {
             <div id="so-del-preview" class="flex items-center gap-1.5 text-[11px] font-semibold text-indigo-800"></div>
           </div>
 
-          <!-- Items Table -->
           <div class="overflow-x-auto max-h-64">
             <table class="w-full text-xs text-left">
               <thead class="bg-slate-50/70 border-b text-slate-500 text-[11px]">
                 <tr>
-                  <th class="p-1.5 min-w-[210px]">Item (Type keyword to shortlist)</th>
+                  <th class="p-1.5 min-w-[210px]">Product / BOM (Type keyword to shortlist)</th>
                   <th class="p-1.5 w-32">Pickup WH</th>
                   <th class="p-1.5 text-center w-16">Qty</th>
                   <th class="p-1.5 text-center text-blue-700 w-16">Del Now</th>
@@ -629,7 +630,6 @@ export async function renderSales(container) {
             </table>
           </div>
 
-          <!-- Bottom Add Item & Scan Bar -->
           <div class="px-2.5 py-1.5 bg-slate-50/80 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-1.5">
               <button type="button" id="so-add-ln" class="btn-primary text-[11px] py-1 px-2.5"><i class="fa-solid fa-plus"></i> Add Item</button>
@@ -639,9 +639,7 @@ export async function renderSales(container) {
           </div>
         </div>
 
-        <!-- Compact Bottom Grid: Delivery + Discounts/Payment + Summary -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-start">
-          <!-- Left: Delivery & Remarks (4 cols) -->
           <div class="lg:col-span-4 p-2.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
             <div class="grid grid-cols-2 gap-2">
               <div><label class="text-[10px] font-semibold text-slate-600 block mb-0.5">Delivery Option</label><select id="so-del-meth" class="input-field text-[11px] py-1"><option value="Company Delivery Van" ${so.deliveryMethod === 'Company Delivery Van' ? 'selected' : ''}>Delivery Van</option><option value="Self-Pickup" ${so.deliveryMethod === 'Self-Pickup' ? 'selected' : ''}>Self-Pickup</option><option value="Cross-Location Pickup" ${so.deliveryMethod === 'Cross-Location Pickup' ? 'selected' : ''}>Cross-Location</option><option value="Courier / Express" ${so.deliveryMethod === 'Courier / Express' ? 'selected' : ''}>Courier</option></select></div>
@@ -651,7 +649,6 @@ export async function renderSales(container) {
             <div><label class="text-[10px] font-semibold text-slate-600 block mb-0.5">Order Remarks</label><input id="so-note" class="input-field text-[11px] py-1" value="${(so.note || '').replace(/"/g, '&quot;')}" placeholder="Optional remarks..." /></div>
           </div>
 
-          <!-- Middle: Discounts, Loyalty & Payment (4 cols) -->
           <div class="lg:col-span-4 p-2.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
             <div class="grid grid-cols-2 gap-2">
               <div><label class="text-[10px] font-semibold text-slate-600 block mb-0.5">Voucher Disc</label><div class="disc-combo"><input id="so-vdisc-val" type="number" min="0" step="any" class="input-field text-[11px] py-1" value="${so.voucherDiscVal || 0}"><select id="so-vdisc-type" class="input-field text-[11px] py-1"><option value="amt" ${so.voucherDiscType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${so.voucherDiscType === 'pct' ? 'selected' : ''}>%</option></select></div></div>
@@ -674,7 +671,6 @@ export async function renderSales(container) {
             </div>
           </div>
 
-          <!-- Right: Totals Summary (4 cols) -->
           <div id="so-summary" class="lg:col-span-4 p-3 bg-blue-50/70 rounded-xl border border-blue-200 text-right text-xs space-y-1"></div>
         </div>
 
@@ -713,8 +709,8 @@ export async function renderSales(container) {
     const getAvail = (prodId, whId) => {
       if (!prodId) return 0;
       const prod = products.find(p => p.id === prodId);
-      const st = StockControl.getAvailableForSale(prod, whId, allSales, existing?.id || null);
-      let avail = st.onHand;
+      const st = StockControl.getAvailableForSale(prod, whId, allSales, existing?.id || null, products);
+      let avail = prod?.type === 'bom' ? st.available : st.onHand;
       if (existing) avail += (existing.items || []).filter(i => i.productId === prodId && i.warehouseId === whId).reduce((a, b) => a + Number(b.deliveredQty !== undefined ? b.deliveredQty : b.qty), 0);
       return avail;
     };
@@ -852,7 +848,7 @@ export async function renderSales(container) {
             <td class="p-1.5">
               <div id="so-pp-${idx}"></div>
               ${l.fromBom ? `<span class="inline-block mt-0.5 text-[10px] text-purple-600 font-semibold">Part of BOM: ${l.fromBom}</span>` : ''}
-              ${buildBomPreviewBox(prod, l.qty, idx, 'so', products, warehouses)}
+              ${buildBomPreviewBox(prod, l.qty, idx, 'so', products, warehouses, false)}
             </td>
             <td class="p-1.5"><select data-sw="${idx}" class="input-field text-[11px] py-1">${warehouses.map(w => `<option value="${w.id}" ${w.id === l.warehouseId ? 'selected' : ''}>${w.code || w.name}${prod ? ` (${getAvail(l.productId, w.id)})` : ''}</option>`).join('')}</select></td>
             <td class="p-1.5"><input type="number" min="1" step="any" data-sq="${idx}" class="input-field text-xs py-1 text-center" value="${l.qty}"></td>
@@ -867,11 +863,15 @@ export async function renderSales(container) {
       lines.forEach((l, idx) => {
         const host = document.getElementById(`so-pp-${idx}`);
         const pk = Utils.mountProductPicker(host, {
-          products,
+          products: sellableProducts,
           selectedId: l.productId || '',
           placeholder: 'Type SKU, Name, Barcode...',
           metaFn: (p) => {
             const tp = getTierUnitPrice(p, document.getElementById('so-tier').value);
+            if (p.type === 'bom') {
+              const totCanMake = warehouses.reduce((s, w) => s + getAvail(p.id, w.id), 0);
+              return `${p.sku || '-'} • ${Utils.formatMoney(tp.price)} • Can Make: ${totCanMake}`;
+            }
             const tot = warehouses.reduce((s, w) => s + Number(p.stock?.[w.id] || 0), 0);
             return `${p.sku || '-'} • ${Utils.formatMoney(tp.price)} • OH: ${tot}`;
           },
@@ -880,7 +880,7 @@ export async function renderSales(container) {
               lines[idx] = { ...lines[idx], productId: '', price: 0, cost: 0, isCustomTierPrice: false, fromBom: '' };
               return renderLines(false);
             }
-            const bestWh = warehouses.find(w => Number(p.stock?.[w.id] || 0) > 0) || warehouses[0];
+            const bestWh = warehouses.find(w => getAvail(p.id, w.id) > 0) || warehouses[0];
             const tp = getTierUnitPrice(p, document.getElementById('so-tier').value);
             const mode = document.getElementById('so-fulfill-mode').value;
             const qty = Math.max(1, Number(lines[idx].qty) || 1);
@@ -901,16 +901,6 @@ export async function renderSales(container) {
         activePickers.push(pk);
       });
 
-      tbody.querySelectorAll('[data-so-explode]').forEach(btn => btn.onclick = () => {
-        const idx = Number(btn.dataset.soExplode), line = lines[idx], bp = products.find(p => p.id === line?.productId);
-        if (!bp) return;
-        const mode = document.getElementById('so-fulfill-mode').value;
-        const exploded = explodeBomComponents(bp, Math.max(1, Number(line.qty) || 1), products, warehouses).map(it => {
-          const tp = getTierUnitPrice(products.find(p => p.id === it.productId), tierId);
-          return { ...it, deliverNowQty: mode === 'PENDING' ? 0 : it.qty, price: tp.price, isCustomTierPrice: tp.isCustom };
-        });
-        lines.splice(idx, 1, ...exploded); renderLines(false);
-      });
       tbody.querySelectorAll('[data-sw]').forEach(el => el.onchange = () => { lines[el.dataset.sw].warehouseId = el.value; updateTotalsOnly(); });
       tbody.querySelectorAll('[data-sq]').forEach(el => el.oninput = () => {
         const idx = el.dataset.sq, q = Number(el.value) || 0, mode = document.getElementById('so-fulfill-mode').value;
@@ -976,7 +966,7 @@ export async function renderSales(container) {
         document.getElementById('so-cust').dispatchEvent(new Event('change'));
         return Utils.toast(`Selected Member: ${mbrHit.name} (${mbrHit.pointsBalance || 0} pts)`);
       }
-      const m = findProdByCode(products, code);
+      const m = findProdByCode(sellableProducts, code);
       if (!m) return Utils.toast(`Code "${code}" not found`, 'error');
       const mode = document.getElementById('so-fulfill-mode').value;
       const tierId = document.getElementById('so-tier').value;
@@ -987,7 +977,7 @@ export async function renderSales(container) {
         Utils.toast(`+1 Qty: ${m.name} (Total: ${existingLine.qty})`);
         renderLines(false);
       } else {
-        const bestWh = warehouses.find(w => Number(m.stock?.[w.id] || 0) > 0) || warehouses[0];
+        const bestWh = warehouses.find(w => getAvail(m.id, w.id) > 0) || warehouses[0];
         const tp = getTierUnitPrice(m, tierId);
         const blankIdx = lines.findIndex(l => !l.productId);
         const newLine = { productId: m.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: mode === 'FULL' ? 1 : 0, price: tp.price, isCustomTierPrice: tp.isCustom, cost: m.cost || 0, discVal: 0, discType: 'amt' };
@@ -1042,7 +1032,7 @@ export async function renderSales(container) {
         }
 
         const invoiceNo = existing?.invoiceNo || Utils.genDocNo('INV');
-        const delNo = Utils.genDocNo('DEL');
+        const delNo = Utils.genDocNo('DO');
         let fifoCogs = 0; const fifoBreakdown = [], enrichedItems = [], dispatchBatchItems = [];
         for (let idx = 0; idx < validLines.length; idx++) {
           const l = validLines[idx], prod = products.find(p => p.id === l.productId), wh = warehouses.find(w => w.id === l.warehouseId);
@@ -1051,15 +1041,47 @@ export async function renderSales(container) {
           const gross = Number(l.qty) * Number(l.price || 0);
           const discAmt = Utils.calcDiscount(gross, l.discVal, l.discType);
           let lineCogs = 0, unitCost = Number(prod?.cost || 0);
+
           if (delQty > 0) {
-            const fRes = await FIFO.consume({ productId: l.productId, warehouseId: l.warehouseId, qty: delQty, fallbackCost: unitCost });
-            lineCogs = fRes.totalCost; unitCost = fRes.avgUnitCost; fifoCogs += fRes.totalCost; fifoBreakdown.push(...fRes.breakdown);
-            dispatchBatchItems.push({ lineIndex: idx, productId: l.productId, sku: prod?.sku || '', name: prod?.name || '', warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId, qty: delQty, cost: unitCost });
-            await WMSEngine.logMovement({
-              type: 'OUT', date, warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId,
-              product: prod || { id: l.productId, name: l.name, sku: prod?.sku || '' }, qty: delQty,
-              refType: 'SO', refDocNo: `${invoiceNo} (${delNo})`, note: soNote || `Sold to ${cust?.name || 'Walk-in'}`
-            });
+            if (prod?.type === 'bom' && Array.isArray(prod.bom) && prod.bom.length) {
+              // BOM immediate delivery explodes into Component Parts for FIFO, WMS & Delivery Order
+              for (const comp of prod.bom) {
+                const raw = products.find(x => x.id === comp.productId);
+                const compQty = +(Number(comp.qty || 1) * delQty).toFixed(4);
+                if (compQty <= 0) continue;
+                const fRes = await FIFO.consume({ productId: comp.productId, warehouseId: l.warehouseId, qty: compQty, fallbackCost: Number(raw?.cost || 0) });
+                lineCogs += fRes.totalCost;
+                fifoCogs += fRes.totalCost;
+                fifoBreakdown.push(...fRes.breakdown);
+                dispatchBatchItems.push({
+                  lineIndex: idx,
+                  productId: comp.productId,
+                  sku: raw?.sku || '',
+                  name: raw?.name || comp.productId,
+                  fromBomName: prod.name || '',
+                  bomSetQty: delQty,
+                  warehouseId: l.warehouseId,
+                  warehouseName: wh?.name || l.warehouseId,
+                  qty: compQty,
+                  cost: fRes.avgUnitCost
+                });
+                await WMSEngine.logMovement({
+                  type: 'OUT', date, warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId,
+                  product: raw || { id: comp.productId, name: comp.productId }, qty: compQty,
+                  refType: 'SO', refDocNo: `${invoiceNo} (${delNo})`, note: soNote || `Exploded from BOM: ${prod.name} (${cust?.name || 'Walk-in'})`
+                });
+              }
+              unitCost = delQty > 0 ? (lineCogs / delQty) : unitCost;
+            } else {
+              const fRes = await FIFO.consume({ productId: l.productId, warehouseId: l.warehouseId, qty: delQty, fallbackCost: unitCost });
+              lineCogs = fRes.totalCost; unitCost = fRes.avgUnitCost; fifoCogs += fRes.totalCost; fifoBreakdown.push(...fRes.breakdown);
+              dispatchBatchItems.push({ lineIndex: idx, productId: l.productId, sku: prod?.sku || '', name: prod?.name || '', warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId, qty: delQty, cost: unitCost });
+              await WMSEngine.logMovement({
+                type: 'OUT', date, warehouseId: l.warehouseId, warehouseName: wh?.name || l.warehouseId,
+                product: prod || { id: l.productId, name: l.name, sku: prod?.sku || '' }, qty: delQty,
+                refType: 'SO', refDocNo: `${invoiceNo} (${delNo})`, note: soNote || `Sold to ${cust?.name || 'Walk-in'}`
+              });
+            }
           }
           enrichedItems.push({ ...l, qty: Number(l.qty), deliveredQty: delQty, price: Number(l.price || 0), discAmt, sku: prod?.sku || '', name: prod?.name || '', warehouseName: wh?.name || l.warehouseId, cost: unitCost, fifoLineCost: lineCogs });
         }
@@ -1192,7 +1214,7 @@ export async function renderSales(container) {
   document.getElementById('btn-exp-so').onclick = () => ExcelTool.exportJSON(sales.map(s => { const f = getFulfillmentStats(s.items || []); return { Invoice: s.invoiceNo, Date: s.date, Customer: s.customerName, PriceTier: s.priceTierName || '', Stage: StockControl.resolveSalesStage(s, picklists, deliveries), Fulfillment: f.status, Delivered: f.delivered, Ordered: f.ordered, Remaining: f.remaining, PaymentStatus: s.paymentStatus, Paid: s.paidAmount, Due: s.dueAmount, Total: s.grandTotal }; }), `Sales_Orders_${Utils.today()}.xlsx`, 'SalesOrders');
   document.getElementById('inp-imp-so').onchange = (e) => ExcelTool.importFile(e.target.files[0], async (rows) => {
     for (const r of rows) {
-      const prod = products.find(p => p.sku === r.SKU || p.name === r.ProductName), cust = customers.find(c => c.name === r.Customer) || customers[0], wh = warehouses.find(w => w.name === r.Warehouse || w.code === r.Warehouse) || warehouses[0];
+      const prod = sellableProducts.find(p => p.sku === r.SKU || p.name === r.ProductName), cust = customers.find(c => c.name === r.Customer) || customers[0], wh = warehouses.find(w => w.name === r.Warehouse || w.code === r.Warehouse) || warehouses[0];
       const qty = Number(r.Qty) || 0, price = Number(r.Price) || prod?.price || 0;
       if (prod && wh && qty > 0) {
         const total = qty * price, invNo = Utils.genDocNo('INV'), d = r.Date || Utils.today();
@@ -1253,7 +1275,7 @@ export function printSalesInvoice(sale, settings) {
 }
 
 /* =========================================================
-2. QUOTATIONS (PRICE TIER + BLANK KEYWORD PICKER + INCLUSIVE/EXCLUSIVE TAX)
+2. QUOTATIONS (PRODUCT + BOM ONLY, NO PART/RAW)
    ========================================================= */
 export async function renderQuotations(container) {
   const [quotations, products, customers, tiers, allWarehouses, taxTiers, settingsList] = await Promise.all([
@@ -1262,6 +1284,7 @@ export async function renderQuotations(container) {
   ]);
   const warehouses = BranchGuard.filterWarehouses(allWarehouses);
   const settings = settingsList[0] || {};
+  const sellableProducts = products.filter(p => p.type !== 'part');
   let curPage = 1;
   let pageSize = 50;
 
@@ -1312,7 +1335,7 @@ export async function renderQuotations(container) {
         <div class="border border-slate-200 rounded-xl overflow-hidden bg-white">
           <div class="overflow-x-auto max-h-64">
             <table class="w-full text-xs text-left">
-              <thead class="bg-slate-50 border-b text-slate-600 text-[11px]"><tr><th class="p-1.5 min-w-[220px]">Item (Type keyword to shortlist)</th><th class="p-1.5 text-center w-16">Qty</th><th class="p-1.5 text-right w-24">Price</th><th class="p-1.5 w-32">Line Disc</th><th class="p-1.5 text-right w-24">Net</th><th class="p-1.5 w-8"></th></tr></thead>
+              <thead class="bg-slate-50 border-b text-slate-600 text-[11px]"><tr><th class="p-1.5 min-w-[220px]">Product / BOM (Type keyword to shortlist)</th><th class="p-1.5 text-center w-16">Qty</th><th class="p-1.5 text-right w-24">Price</th><th class="p-1.5 w-32">Line Disc</th><th class="p-1.5 text-right w-24">Net</th><th class="p-1.5 w-8"></th></tr></thead>
               <tbody id="qt-lines" class="divide-y divide-slate-100"></tbody>
             </table>
           </div>
@@ -1361,12 +1384,12 @@ export async function renderQuotations(container) {
         lines.map((l, idx) => {
           const prod = l.productId ? products.find(p => p.id === l.productId) : null;
           if (prod && syncTier) l.price = getTierUnitPrice(prod, tierId).price;
-          return `<tr class="align-top"><td class="p-1.5"><div id="qt-pp-${idx}"></div>${buildBomPreviewBox(prod, l.qty, idx, 'qt', products, warehouses)}</td><td class="p-1.5"><input type="number" min="1" step="any" data-qq="${idx}" class="input-field text-xs py-1 text-center" value="${l.qty}"></td><td class="p-1.5"><input type="number" min="0" step="any" data-qpr="${idx}" class="input-field text-xs py-1 text-right" value="${l.price || 0}"></td><td class="p-1.5"><div class="disc-combo"><input type="number" min="0" step="any" data-qdv="${idx}" class="input-field text-[11px] py-1" value="${l.discVal || 0}"><select data-qdt="${idx}" class="input-field text-[11px] py-1"><option value="amt" ${l.discType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${l.discType === 'pct' ? 'selected' : ''}>%</option></select></div></td><td class="p-1.5 text-right font-bold pt-2" id="qt-lt-${idx}">-</td><td class="p-1.5 text-center pt-1.5"><button type="button" data-qrm="${idx}" class="text-rose-500 p-1"><i class="fa-solid fa-trash"></i></button></td></tr>`;
+          return `<tr class="align-top"><td class="p-1.5"><div id="qt-pp-${idx}"></div>${buildBomPreviewBox(prod, l.qty, idx, 'qt', products, warehouses, true)}</td><td class="p-1.5"><input type="number" min="1" step="any" data-qq="${idx}" class="input-field text-xs py-1 text-center" value="${l.qty}"></td><td class="p-1.5"><input type="number" min="0" step="any" data-qpr="${idx}" class="input-field text-xs py-1 text-right" value="${l.price || 0}"></td><td class="p-1.5"><div class="disc-combo"><input type="number" min="0" step="any" data-qdv="${idx}" class="input-field text-[11px] py-1" value="${l.discVal || 0}"><select data-qdt="${idx}" class="input-field text-[11px] py-1"><option value="amt" ${l.discType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${l.discType === 'pct' ? 'selected' : ''}>%</option></select></div></td><td class="p-1.5 text-right font-bold pt-2" id="qt-lt-${idx}">-</td><td class="p-1.5 text-center pt-1.5"><button type="button" data-qrm="${idx}" class="text-rose-500 p-1"><i class="fa-solid fa-trash"></i></button></td></tr>`;
         }).join('');
 
       lines.forEach((l, idx) => {
         const pk = Utils.mountProductPicker(document.getElementById(`qt-pp-${idx}`), {
-          products, selectedId: l.productId || '', placeholder: 'Type SKU, Name, Barcode...',
+          products: sellableProducts, selectedId: l.productId || '', placeholder: 'Type SKU, Name, Barcode...',
           onSelect: (p) => {
             if (!p) { lines[idx] = { ...lines[idx], productId: '', price: 0, cost: 0 }; return renderQtLines(false); }
             lines[idx] = { ...lines[idx], productId: p.id, price: getTierUnitPrice(p, document.getElementById('qt-tier').value).price, cost: p.cost || 0 };
@@ -1406,7 +1429,7 @@ export async function renderQuotations(container) {
       qtPickers[qtPickers.length - 1]?.focus?.();
     };
     document.getElementById('qt-scan').onclick = () => runScan((code) => {
-      const m = findProdByCode(products, code);
+      const m = findProdByCode(sellableProducts, code);
       if (!m) return Utils.toast(`Code "${code}" not found`, 'error');
       const existingLine = lines.find(l => l.productId === m.id);
       if (existingLine) {
