@@ -68,11 +68,10 @@ const ALIAS_MAP = {
   commission: 'CommissionPct', commissionpct: 'CommissionPct',
   creditlimit: 'CreditLimit', membercode: 'MemberCode', points: 'PointsBalance', pointsbalance: 'PointsBalance',
   layer1: 'Layer1', layer2: 'Layer2', layer3: 'Layer3', layer: 'Layer',
-  amount: 'Amount', paymentmethod: 'PaymentMethod'
-  imageurl: 'ImageUrl', image: 'ImageUrl', photo: 'ImageUrl', photourl: 'ImageUrl', img: 'ImageUrl',
+  amount: 'Amount', paymentmethod: 'PaymentMethod',
+  imageurl: 'ImageUrl', image: 'ImageUrl', photo: 'ImageUrl', photourl: 'ImageUrl', img: 'ImageUrl'
 };
 
-// Cross-field fallback groups so any module reading r.name / r.Name / r.SellingPrice gets the mapped value
 const READ_FALLBACKS = {
   name: ['Name', 'ProductName'],
   productname: ['ProductName', 'Name'],
@@ -91,6 +90,7 @@ const READ_FALLBACKS = {
   minstock: ['ReorderLevel'],
   warehouse: ['Warehouse', 'Location'],
   location: ['Location', 'Warehouse', 'Address'],
+  imageurl: ['ImageUrl', 'Photo', 'Image'],
   note: ['Note', 'Description']
 };
 
@@ -254,7 +254,6 @@ export const ExcelTool = {
     try {
       const safeName = filename || `Export_${Utils.today()}.xlsx`;
 
-      // If no records exist yet, export an Excel template with matching column headers
       if (!Array.isArray(data) || !data.length) {
         const preset = detectPresetKey(`${sheetName} ${safeName}`);
         return this.exportTemplate(preset, safeName);
