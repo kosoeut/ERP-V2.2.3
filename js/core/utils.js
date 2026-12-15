@@ -51,17 +51,17 @@ function injectDocPageStyle(pc = {}, isThermal = false) {
       #print-area .print-a4 { --print-accent: ${accent}; font-variant-numeric: tabular-nums; }
       #print-area .print-a4 table { width: 100%; border-collapse: collapse; margin-top: 12px; border: none !important; }
       #print-area .print-a4 thead th {
-        background: transparent !important;
-        color: ${accent} !important;
-        border-top: none !important;
+        background: #f8fafc !important;
+        color: #334155 !important;
+        border-top: 1px solid #e2e8f0 !important;
         border-left: none !important;
         border-right: none !important;
         border-bottom: 2px solid ${accent} !important;
-        padding: 8px 6px !important;
+        padding: 9px 10px !important;
         font-weight: 700 !important;
         font-size: 10.5px !important;
         text-transform: uppercase;
-        letter-spacing: 0.06em;
+        letter-spacing: 0.05em;
       }
       #print-area .print-a4 tbody td {
         background: transparent !important;
@@ -69,17 +69,13 @@ function injectDocPageStyle(pc = {}, isThermal = false) {
         border-left: none !important;
         border-right: none !important;
         border-bottom: 1px solid #e2e8f0 !important;
-        padding: 9px 6px !important;
+        padding: 10px 10px !important;
         vertical-align: top;
         line-height: 1.45;
       }
       #print-area .print-a4 tbody tr:last-child td {
         border-bottom: 1.5px solid #cbd5e1 !important;
       }
-      #print-area .print-a4 thead th:first-child,
-      #print-area .print-a4 tbody td:first-child { padding-left: 2px !important; }
-      #print-area .print-a4 thead th:last-child,
-      #print-area .print-a4 tbody td:last-child { padding-right: 2px !important; }
     }
   `;
 }
