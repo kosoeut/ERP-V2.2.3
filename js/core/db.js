@@ -4,6 +4,54 @@ import { collection, getDocs, doc, setDoc, deleteDoc, query, orderBy, limit } fr
 const IDB_NAME = 'smartbiz_erp_cache_v22';
 const IDB_STORE = 'collections';
 const DEFAULT_TTL_MS = 10 * 60 * 1000; // 10 minutes persistent local cache (Sync button refreshes anytime)
+const DOCNO_CACHE_KEY = 'smartbiz_docno_cfg';
+
+export const DEFAULT_DOC_NO_CONFIG = {
+  INV: { label: 'Sales Invoice (SO)', prefix: 'INV-', nextNo: 1, digits: 4 },
+  QT: { label: 'Quotation', prefix: 'QT-', nextNo: 1, digits: 4 },
+  PO: { label: 'Purchase Order (PO)', prefix: 'PO-', nextNo: 1, digits: 4 },
+  GRN: { label: 'Goods Received Note (GRN)', prefix: 'GRN-', nextNo: 1, digits: 4 },
+  PICK: { label: 'Picklist', prefix: 'PICK-', nextNo: 1, digits: 4 },
+  DO: { label: 'Delivery Order (DO)', prefix: 'DO-', nextNo: 1, digits: 4 },
+  CN: { label: 'Sales Return (Credit Note)', prefix: 'CN-', nextNo: 1, digits: 4 },
+  DN: { label: 'Purchase Return (Debit Note)', prefix: 'DN-', nextNo: 1, digits: 4 },
+  TRF: { label: 'Stock Transfer', prefix: 'TRF-', nextNo: 1, digits: 4 },
+  ADJ: { label: 'Stock Adjustment', prefix: 'ADJ-', nextNo: 1, digits: 4 },
+  WO: { label: 'BOM Production (WO)', prefix: 'WO-', nextNo: 1, digits: 4 },
+  UNB: { label: 'BOM Unbundle', prefix: 'UNB-', nextNo: 1, digits: 4 },
+  'DIR-IN': { label: 'WMS Direct Receive (IN)', prefix: 'DIN-', nextNo: 1, digits: 4 },
+  'DIR-OUT': { label: 'WMS Direct Dispatch (OUT)', prefix: 'DOUT-', nextNo: 1, digits: 4 }
+};
+
+function mergeDocNoConfig(rawCfg = {}) {
+  const merged = {};
+  for (const [k, def] of Object.entries(DEFAULT_DOC_NO_CONFIG)) {
+    const cur = rawCfg?.[k] || {};
+    merged[k] = {
+      label: def.label,
+      prefix: cur.prefix !== undefined ? String(cur.prefix) : def.prefix,
+      nextNo: Math.max(1, Number(cur.nextNo) || def.nextNo),
+      digits: Math.min(8, Math.max(1, Number(cur.digits) || def.digits))
+    };
+  }
+  for (const [k, val] of Object.entries(rawCfg || {})) {
+    if (!merged[k] && val && typeof val === 'object') {
+      merged[k] = {
+        label: val.label || k,
+        prefix: String(val.prefix ?? `${k}-`),
+        nextNo: Math.max(1, Number(val.nextNo) || 1),
+        digits: Math.min(8, Math.max(1, Number(val.digits) || 4))
+      };
+    }
+  }
+  return merged;
+}
+
+function syncDocNoLocal(cfg) {
+  try {
+    localStorage.setItem(DOCNO_CACHE_KEY, JSON.stringify(mergeDocNoConfig(cfg)));
+  } catch (_) {}
+}
 
 const BASE_DEFAULTS = {
   settings: [{
@@ -16,6 +64,7 @@ const BASE_DEFAULTS = {
     bankInfo: '',
     logoUrl: '',
     baseCurrency: 'MMK',
+    docNoConfig: mergeDocNoConfig({}),
     currencies: [
       { code: 'MMK', symbol: 'Ks', rate: 1 },
       { code: 'USD', symbol: '$', rate: 4500 },
@@ -44,7 +93,7 @@ const BASE_DEFAULTS = {
       marginBottomMm: 8,
       marginLeftMm: 10,
       marginRightMm: 10,
-      letterheadMode: 'standard', // 'standard' | 'preprinted' | 'banner'
+      letterheadMode: 'standard',
       letterheadBlankTopMm: 35,
       letterheadBannerUrl: '',
       letterheadBannerHeightMm: 32,
@@ -181,6 +230,10 @@ function updateReadsBadge() {
 export const DB = {
   get readsCount() { return _readsCount; },
 
+  getMergedDocNoConfig(rawCfg = {}) {
+    return mergeDocNoConfig(rawCfg);
+  },
+
   updateSyncBadge() {
     updateReadsBadge();
   },
@@ -228,10 +281,13 @@ export const DB = {
 
   async getAll(colName, forceRefresh = false) {
     if (!forceRefresh && _memCache.has(colName)) {
-      return fastClone(_memCache.get(colName));
+      const hit = _memCache.get(colName);
+      if (colName === 'settings' && hit[0]?.docNoConfig) {
+        syncDocNoLocal(hit[0].docNoConfig);
+      }
+      return fastClone(hit);
     }
 
-    // Deduplicate concurrent network/IDB calls for the same collection
     const inflightKey = `${colName}:${forceRefresh ? '1' : '0'}`;
     if (_inFlight.has(inflightKey)) {
       const shared = await _inFlight.get(inflightKey);
@@ -245,6 +301,9 @@ export const DB = {
           const cached = await idbGet(colName);
           if (cached && Array.isArray(cached.rows) && (Date.now() - Number(cached.updatedAt || 0)) < ttlMs) {
             _memCache.set(colName, cached.rows);
+            if (colName === 'settings' && cached.rows[0]?.docNoConfig) {
+              syncDocNoLocal(cached.rows[0].docNoConfig);
+            }
             return cached.rows;
           }
         }
@@ -256,6 +315,10 @@ export const DB = {
         if (docs.length === 0 && BASE_DEFAULTS[colName]?.length) {
           docs = fastClone(BASE_DEFAULTS[colName]);
         }
+        if (colName === 'settings' && docs[0]) {
+          docs[0].docNoConfig = mergeDocNoConfig(docs[0].docNoConfig || {});
+          syncDocNoLocal(docs[0].docNoConfig);
+        }
         _memCache.set(colName, docs);
         idbSet(colName, docs).catch(() => {});
         return docs;
@@ -266,6 +329,10 @@ export const DB = {
         localStorage.setItem(key, JSON.stringify(BASE_DEFAULTS[colName] || []));
       }
       const list = JSON.parse(localStorage.getItem(key) || '[]');
+      if (colName === 'settings' && list[0]) {
+        list[0].docNoConfig = mergeDocNoConfig(list[0].docNoConfig || {});
+        syncDocNoLocal(list[0].docNoConfig);
+      }
       _memCache.set(colName, list);
       return list;
     })();
@@ -279,7 +346,6 @@ export const DB = {
     }
   },
 
-  // Fast server-limited query for very large transaction collections (e.g. recent 200 sales/logs)
   async getRecent(colName, maxCount = 200, orderField = 'date') {
     if (_memCache.has(colName)) {
       const rows = _memCache.get(colName);
@@ -301,7 +367,6 @@ export const DB = {
     return all.slice(-maxCount);
   },
 
-  // Client-side paginated slice over cached collection
   async getPage(colName, { page = 1, pageSize = 50, filterFn = null, sortFn = null } = {}) {
     let rows = await this.getAll(colName);
     if (typeof filterFn === 'function') rows = rows.filter(filterFn);
@@ -319,9 +384,38 @@ export const DB = {
     };
   },
 
+  async persistDocNoConfig(nextCfg) {
+    const merged = mergeDocNoConfig(nextCfg);
+    syncDocNoLocal(merged);
+    const settingsList = await this.getAll('settings').catch(() => []);
+    const main = settingsList[0] || { id: 'main' };
+    main.docNoConfig = merged;
+    await this.save('settings', main);
+  },
+
+  async nextDocNo(docKey, fallbackPrefix = '') {
+    const settingsList = await this.getAll('settings').catch(() => []);
+    const main = settingsList[0] || { id: 'main' };
+    const cfgMap = mergeDocNoConfig(main.docNoConfig || {});
+    const k = String(docKey || fallbackPrefix || 'DOC').toUpperCase();
+    const entry = cfgMap[k] || { label: k, prefix: `${fallbackPrefix || k}-`, nextNo: 1, digits: 4 };
+    const formatted = `${entry.prefix}${String(entry.nextNo).padStart(entry.digits, '0')}`;
+    entry.nextNo += 1;
+    cfgMap[k] = entry;
+    main.docNoConfig = cfgMap;
+    syncDocNoLocal(cfgMap);
+    await this.save('settings', main);
+    return formatted;
+  },
+
   async save(colName, item) {
     const clean = { ...item };
     if (!clean.id) clean.id = `${colName.slice(0, 3)}_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+
+    if (colName === 'settings' && clean.docNoConfig) {
+      clean.docNoConfig = mergeDocNoConfig(clean.docNoConfig);
+      syncDocNoLocal(clean.docNoConfig);
+    }
 
     if (USE_FIREBASE) {
       await setDoc(doc(firestore, colName, clean.id), clean, { merge: true });
@@ -340,6 +434,36 @@ export const DB = {
     } else if (USE_FIREBASE) {
       idbClear(colName).catch(() => {});
     }
+
+    // Auto-bump sequential counter if a saved document carries a higher sequence number
+    if (colName !== 'settings') {
+      const docStr = clean.invoiceNo || clean.quoteNo || clean.poNo || clean.pickNo || clean.deliveryNo || clean.returnNo || clean.transferNo || clean.adjNo || clean.batchNo || clean.grnNo || '';
+      if (docStr) {
+        try {
+          const rawLocal = JSON.parse(localStorage.getItem(DOCNO_CACHE_KEY) || 'null');
+          if (rawLocal) {
+            let changed = false;
+            for (const entry of Object.values(rawLocal)) {
+              if (entry?.prefix && String(docStr).startsWith(entry.prefix)) {
+                const tail = String(docStr).slice(entry.prefix.length);
+                if (/^\d+$/.test(tail)) {
+                  const numVal = Number(tail);
+                  if (numVal >= Number(entry.nextNo || 1)) {
+                    entry.nextNo = numVal + 1;
+                    changed = true;
+                  }
+                }
+              }
+            }
+            if (changed) {
+              syncDocNoLocal(rawLocal);
+              this.persistDocNoConfig(rawLocal).catch(() => {});
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
     return clean;
   },
 
@@ -360,4 +484,6 @@ export const DB = {
     }
   }
 };
+
+window.__ERP_PERSIST_DOCNO__ = (cfg) => DB.persistDocNoConfig(cfg).catch(() => {});
 // === END OF db.js ===
