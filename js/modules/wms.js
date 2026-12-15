@@ -328,10 +328,11 @@ export async function renderWMS(container) {
                     const stored = Number(qtyByBin[b.id] || 0);
                     const cap = Number(b.capacity || 0);
                     const pct = cap > 0 ? Math.min(100, Math.round((stored / cap) * 100)) : 0;
+                    const locParts = [b.zone && `Z:${b.zone}`, b.rack && `R:${b.rack}`, b.shelf && `S:${b.shelf}`, b.bin && `B:${b.bin}`].filter(Boolean);
                     return `
                       <tr class="clickable-row" data-insp-bin="${b.id}">
                         <td class="p-3"><div class="font-mono font-extrabold text-indigo-700">${b.code}</div><div class="text-[10px] text-slate-400">${b.note || ''}</div></td>
-                        <td class="p-3">Z:${b.zone || '-'} • R:${b.rack || '-'} • S:${b.shelf || '-'} • B:${b.bin || '-'}</td>
+                        <td class="p-3">${locParts.length ? locParts.join(' • ') : '<span class="text-slate-400">-</span>'}</td>
                         <td class="p-3 text-right font-semibold">${skuCountByBin[b.id] || 0}</td>
                         <td class="p-3 text-right font-bold text-emerald-700">${stored.toLocaleString()}</td>
                         <td class="p-3 text-right">${cap > 0 ? `${cap} (${pct}%)` : 'Unlimited'}</td>
@@ -363,10 +364,11 @@ export async function renderWMS(container) {
         const inside = products
           .map(p => ({ p, qty: WMSEngine.getProductBinQty(p, wh.id, b.id) }))
           .filter(x => x.qty > 0);
+        const locSummary = [b.zone && `Zone: ${b.zone}`, b.rack && `Rack: ${b.rack}`, b.shelf && `Shelf: ${b.shelf}`, b.bin && `Bin: ${b.bin}`].filter(Boolean).join(' • ');
         Utils.openModal(`Bin Contents — ${b.code} (${wh.name})`, `
           <div class="space-y-3 text-xs">
             <div class="p-3 bg-indigo-50 rounded-xl border border-indigo-200 flex justify-between">
-              <div><strong class="font-mono text-sm text-indigo-900">${b.code}</strong><div class="text-slate-600">Zone: ${b.zone || '-'} • Rack: ${b.rack || '-'} • Shelf: ${b.shelf || '-'} • Bin: ${b.bin || '-'}</div></div>
+              <div><strong class="font-mono text-sm text-indigo-900">${b.code}</strong>${locSummary ? `<div class="text-slate-600">${locSummary}</div>` : ''}</div>
               <div class="text-right font-extrabold text-indigo-700 text-base">${inside.reduce((a, x) => a + x.qty, 0)} pcs</div>
             </div>
             <div class="border rounded-xl overflow-x-auto">
@@ -507,20 +509,20 @@ export async function renderWMS(container) {
   };
 
   const openBinModal = (existing, wh) => {
-    const b = existing || { zone: 'Z1', rack: 'R01', shelf: 'S01', bin: 'B01', code: '', capacity: 0, note: '' };
+    const b = existing || { zone: '', rack: '', shelf: '', bin: '', code: '', capacity: '', note: '' };
     Utils.openModal(existing ? `Edit Bin — ${b.code}` : `Add Shelf / Bin in ${wh.name}`, `
       <form id="f-wms-bin" class="space-y-3 text-xs">
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div><label class="font-semibold block mb-0.5">Zone</label><input id="wb-z" class="input-field uppercase" value="${b.zone || ''}" placeholder="Z1" /></div>
-          <div><label class="font-semibold block mb-0.5">Rack</label><input id="wb-r" class="input-field uppercase" value="${b.rack || ''}" placeholder="R01" /></div>
-          <div><label class="font-semibold block mb-0.5">Shelf</label><input id="wb-s" class="input-field uppercase" value="${b.shelf || ''}" placeholder="S01" /></div>
-          <div><label class="font-semibold block mb-0.5">Bin</label><input id="wb-b" class="input-field uppercase" value="${b.bin || ''}" placeholder="B01" /></div>
+          <div><label class="font-semibold block mb-0.5">Zone</label><input id="wb-z" class="input-field uppercase" value="${b.zone || ''}" placeholder="Zone" /></div>
+          <div><label class="font-semibold block mb-0.5">Rack</label><input id="wb-r" class="input-field uppercase" value="${b.rack || ''}" placeholder="Rack" /></div>
+          <div><label class="font-semibold block mb-0.5">Shelf</label><input id="wb-s" class="input-field uppercase" value="${b.shelf || ''}" placeholder="Shelf" /></div>
+          <div><label class="font-semibold block mb-0.5">Bin</label><input id="wb-b" class="input-field uppercase" value="${b.bin || ''}" placeholder="Bin" /></div>
         </div>
         <div class="grid grid-cols-2 gap-2.5">
-          <div><label class="font-semibold block mb-0.5">Custom Bin Code (Auto if blank)</label><input id="wb-code" class="input-field font-mono uppercase" value="${b.code || ''}" placeholder="Z1-R01-S01-B01" /></div>
-          <div><label class="font-semibold block mb-0.5">Max Capacity (0 = Unlimited)</label><input id="wb-cap" type="number" min="0" class="input-field" value="${b.capacity || 0}" /></div>
+          <div><label class="font-semibold block mb-0.5">Custom Bin Code (Auto if blank)</label><input id="wb-code" class="input-field font-mono uppercase" value="${b.code || ''}" placeholder="Auto from filled fields" /></div>
+          <div><label class="font-semibold block mb-0.5">Max Capacity (Blank = Unlimited)</label><input id="wb-cap" type="number" min="0" class="input-field" value="${Number(b.capacity) > 0 ? b.capacity : ''}" placeholder="Unlimited" /></div>
         </div>
-        <div><label class="font-semibold block mb-0.5">Note / Storage Type</label><input id="wb-note" class="input-field" value="${b.note || ''}" placeholder="e.g. Heavy Parts, Cold Storage..." /></div>
+        <div><label class="font-semibold block mb-0.5">Note / Storage Type</label><input id="wb-note" class="input-field" value="${b.note || ''}" placeholder="Storage note..." /></div>
         <div class="flex justify-end gap-2 pt-2 border-t">
           <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
           <button type="submit" class="btn-primary">Save Shelf / Bin</button>
@@ -530,17 +532,25 @@ export async function renderWMS(container) {
     document.getElementById('f-wms-bin').onsubmit = async (e) => {
       e.preventDefault();
       try {
+        const zVal = document.getElementById('wb-z').value.trim().toUpperCase();
+        const rVal = document.getElementById('wb-r').value.trim().toUpperCase();
+        const sVal = document.getElementById('wb-s').value.trim().toUpperCase();
+        const bVal = document.getElementById('wb-b').value.trim().toUpperCase();
+        const customCode = document.getElementById('wb-code').value.trim().toUpperCase();
+        const finalCode = customCode || [zVal, rVal, sVal, bVal].filter(Boolean).join('-');
+        if (!finalCode) return Utils.toast('Enter at least one location field or Bin Code', 'error');
+
         await WMSEngine.saveBin({
           ...(existing || {}),
           warehouseId: wh.id,
           warehouseName: wh.name,
-          zone: document.getElementById('wb-z').value,
-          rack: document.getElementById('wb-r').value,
-          shelf: document.getElementById('wb-s').value,
-          bin: document.getElementById('wb-b').value,
-          code: document.getElementById('wb-code').value,
+          zone: zVal,
+          rack: rVal,
+          shelf: sVal,
+          bin: bVal,
+          code: finalCode,
           capacity: Number(document.getElementById('wb-cap').value || 0),
-          note: document.getElementById('wb-note').value
+          note: document.getElementById('wb-note').value.trim()
         });
         Utils.closeModal();
         Utils.toast('Shelf / Bin saved!');
@@ -704,14 +714,14 @@ export async function renderWMS(container) {
 
   /* =========================================================
      MULTI-ITEM DIRECT RECEIVE (IN) & DIRECT DISPATCH (OUT)
-     Starts with blank keyword shortlist product picker + Scan + Add Item
+     Blank keyword shortlist product picker + Scan + Add Item
      ========================================================= */
   const openDirectModal = (type, wh, products, whBins) => {
     const isIn = type === 'IN';
     const activeProds = products.filter(p => p.active !== false && !p.inactive);
     const pickerProducts = activeProds.length ? activeProds : products;
     const defaultBinOpts = `<option value="">-- General / No Bin --</option>` + whBins.map(b => `<option value="${b.id}">${b.code}</option>`).join('');
-    const lines = [{ productId: '', qty: 1, binId: '' }];
+    const lines = [{ productId: '', qty: '', binId: '' }];
     let wdiPickers = [];
 
     const cleanupPickers = () => {
@@ -853,7 +863,7 @@ export async function renderWMS(container) {
               <tr>
                 <td class="p-1.5"><div id="wdi-pp-${idx}"></div></td>
                 <td id="wdi-oh-${idx}" class="p-2 text-center font-bold text-slate-400">-</td>
-                <td class="p-1.5"><input type="number" min="1" step="any" data-wdiq="${idx}" class="input-field line-qty-input text-xs py-1 mx-auto text-center" value="${l.qty}" /></td>
+                <td class="p-1.5"><input type="number" min="1" step="any" data-wdiq="${idx}" class="input-field line-qty-input text-xs py-1 mx-auto text-center" value="${l.qty}" placeholder="Qty" /></td>
                 <td class="p-1.5"><select data-wdib="${idx}" class="input-field text-xs py-1">${buildBinSelectHtml(prod, l.binId)}</select></td>
                 <td class="p-1.5 text-center"><button type="button" data-wdirm="${idx}" class="text-rose-500 hover:text-rose-700 p-1"><i class="fa-solid fa-trash"></i></button></td>
               </tr>`;
@@ -881,7 +891,7 @@ export async function renderWMS(container) {
 
       tbody.querySelectorAll('[data-wdiq]').forEach(el => {
         el.oninput = () => {
-          lines[Number(el.dataset.wdiq)].qty = Math.max(0, Number(el.value) || 0);
+          lines[Number(el.dataset.wdiq)].qty = el.value === '' ? '' : Math.max(0, Number(el.value) || 0);
           updateSummaryAndValidation();
         };
       });
@@ -903,7 +913,7 @@ export async function renderWMS(container) {
     renderLines();
 
     document.getElementById('wdi-add-ln').onclick = () => {
-      lines.push({ productId: '', qty: 1, binId: '' });
+      lines.push({ productId: '', qty: '', binId: '' });
       renderLines();
       wdiPickers[wdiPickers.length - 1]?.focus?.();
     };
@@ -997,7 +1007,7 @@ export async function renderWMS(container) {
           <div><label class="font-semibold block mb-0.5">To Target Bin *</label><select id="wmv-to" class="input-field">${whBins.map(b => `<option value="${b.id}">${b.code}</option>`).join('')}</select></div>
         </div>
         <div class="grid grid-cols-2 gap-2.5">
-          <div><label class="font-semibold block mb-0.5">Move Qty *</label><input id="wmv-qty" type="number" min="1" value="1" class="input-field" required /></div>
+          <div><label class="font-semibold block mb-0.5">Move Qty *</label><input id="wmv-qty" type="number" min="1" value="" placeholder="Qty" class="input-field" required /></div>
           <div><label class="font-semibold block mb-0.5">Date</label><input id="wmv-date" type="date" value="${selectedDate || Utils.today()}" class="input-field" /></div>
         </div>
         <div><label class="font-semibold block mb-0.5">Remark</label><input id="wmv-note" class="input-field" placeholder="Relocation note..." /></div>
