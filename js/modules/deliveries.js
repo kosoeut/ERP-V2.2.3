@@ -38,9 +38,62 @@ function getSaleStats(sale) {
   return { items, ordered, delivered, remaining, status: delivered <= 0 ? 'Pending' : (delivered >= ordered ? 'Delivered' : 'Partial') };
 }
 
-async function applyDeliveryItemsToStockAndFifo(items, multiplier, refNo, sourceTag, date = Utils.today()) {
+// Explodes BOM lines on a Sales Order into Component Parts for Delivery
+function expandSaleItemsToDeliveryLines(sale, products = [], warehouses = []) {
+  if (!sale) return [];
+  const st = getSaleStats(sale);
+  const out = [];
+  st.items.forEach((it, idx) => {
+    const rem = Math.max(0, it.qty - it.deliveredQty);
+    if (rem <= 0) return;
+    const prod = products.find(p => p.id === it.productId);
+    const baseWh = it.warehouseId || sale.warehouseId || warehouses[0]?.id || '';
+
+    if (prod?.type === 'bom' && Array.isArray(prod.bom) && prod.bom.length) {
+      prod.bom.forEach(comp => {
+        const raw = products.find(x => x.id === comp.productId);
+        const perSet = Number(comp.qty || 1);
+        const compQty = +(perSet * rem).toFixed(4);
+        if (compQty <= 0) return;
+        out.push({
+          lineIndex: idx,
+          productId: comp.productId,
+          sku: raw?.sku || '',
+          name: raw?.name || comp.productId,
+          fromBomName: prod.name || it.name || '',
+          compQtyPerSet: perSet,
+          bomSetQty: rem,
+          warehouseId: baseWh,
+          qty: compQty,
+          cost: Number(raw?.cost || 0)
+        });
+      });
+    } else {
+      out.push({
+        lineIndex: idx,
+        productId: it.productId,
+        sku: it.sku || prod?.sku || '',
+        name: it.name || prod?.name || '',
+        fromBomName: '',
+        compQtyPerSet: 1,
+        bomSetQty: 0,
+        warehouseId: baseWh,
+        qty: rem,
+        cost: Number(it.cost || prod?.cost || 0)
+      });
+    }
+  });
+  return out;
+}
+
+async function applyDeliveryItemsToStockAndFifo(items, multiplier, refNo, sourceTag, date = Utils.today(), existingFifoBreakdown = []) {
   const freshProds = await DB.getAll('products');
   let totalCogs = 0; const breakdown = [];
+
+  if (multiplier > 0 && Array.isArray(existingFifoBreakdown) && existingFifoBreakdown.length) {
+    await FIFO.reverseConsumption(existingFifoBreakdown);
+  }
+
   for (const it of (items || [])) {
     const qty = Number(it.qty || 0);
     if (qty <= 0 || !it.productId || !it.warehouseId) continue;
@@ -48,42 +101,119 @@ async function applyDeliveryItemsToStockAndFifo(items, multiplier, refNo, source
     if (multiplier < 0) {
       const fRes = await FIFO.consume({ productId: it.productId, warehouseId: it.warehouseId, qty, fallbackCost: Number(prod?.cost || it.cost || 0) });
       totalCogs += fRes.totalCost; breakdown.push(...fRes.breakdown); it.cost = fRes.avgUnitCost;
-      if (prod) { prod.stock = prod.stock || {}; prod.stock[it.warehouseId] = Number(prod.stock[it.warehouseId] || 0) - qty; await DB.save('products', prod); }
+      if (prod) {
+        prod.stock = prod.stock || {};
+        prod.stock[it.warehouseId] = Math.max(0, Number(prod.stock[it.warehouseId] || 0) - qty);
+        if (it.binId) WMSEngine.adjustProductBinStock(prod, it.warehouseId, it.binId, -qty);
+        await DB.save('products', prod);
+      }
     } else {
-      if (prod) { prod.stock = prod.stock || {}; prod.stock[it.warehouseId] = Number(prod.stock[it.warehouseId] || 0) + qty; await DB.save('products', prod); }
-      await FIFO.addLayer({ productId: it.productId, warehouseId: it.warehouseId, qty, unitCost: Number(it.cost || prod?.cost || 0), date, refNo, source: sourceTag });
+      if (prod) {
+        prod.stock = prod.stock || {};
+        prod.stock[it.warehouseId] = Number(prod.stock[it.warehouseId] || 0) + qty;
+        if (it.binId) WMSEngine.adjustProductBinStock(prod, it.warehouseId, it.binId, qty);
+        await DB.save('products', prod);
+      }
+      if (!Array.isArray(existingFifoBreakdown) || !existingFifoBreakdown.length) {
+        await FIFO.addLayer({ productId: it.productId, warehouseId: it.warehouseId, qty, unitCost: Number(it.cost || prod?.cost || 0), date, refNo, source: sourceTag });
+      }
     }
   }
   return { totalCogs, breakdown };
 }
 
 async function syncSaleWithDeliveryItems(saleId, deltaItems, sign, extraCogs = 0, extraBreakdown = []) {
-  if (!saleId || !(deltaItems || []).length) return;
-  const [sales, deliveries, picklists] = await Promise.all([DB.getAll('sales'), DB.getAll('deliveries'), DB.getAll('picklists').catch(() => [])]);
+  if (!saleId || !(deltaItems || []).length) return null;
+  const [sales, deliveries, picklists, products] = await Promise.all([
+    DB.getAll('sales'), DB.getAll('deliveries'), DB.getAll('picklists').catch(() => []), DB.getAll('products').catch(() => [])
+  ]);
   const sale = sales.find(s => s.id === saleId || s.invoiceNo === saleId);
-  if (!sale || !Array.isArray(sale.items)) return;
+  if (!sale || !Array.isArray(sale.items)) return null;
+
   sale.items = sale.items.map(i => ({ ...i, deliveredQty: i.deliveredQty !== undefined ? Number(i.deliveredQty) : Number(i.qty || 0) }));
+  const bomSetsByLine = {};
+
   for (const di of deltaItems) {
-    let rem = Number(di.qty || 0); if (rem <= 0) continue;
-    if (di.lineIndex !== undefined && sale.items[di.lineIndex]?.productId === di.productId) {
-      const ln = sale.items[di.lineIndex];
-      ln.deliveredQty = sign > 0 ? Math.min(Number(ln.qty || 0), Number(ln.deliveredQty || 0) + rem) : Math.max(0, Number(ln.deliveredQty || 0) - rem);
+    let rem = Number(di.qty || 0);
+    if (rem <= 0) continue;
+
+    const targetLine = di.lineIndex !== undefined ? sale.items[di.lineIndex] : null;
+    const targetProd = targetLine ? products.find(p => p.id === targetLine.productId) : null;
+
+    // BOM line synced via component parts: collect sets per component and apply min sets once per BOM line
+    if ((di.fromBomName || targetProd?.type === 'bom') && targetLine) {
+      let perSet = Number(di.compQtyPerSet || 0);
+      if (!perSet && targetProd?.bom?.length) {
+        const comp = targetProd.bom.find(c => c.productId === di.productId);
+        perSet = Number(comp?.qty || 0);
+      }
+      const impliedSets = perSet > 0 ? (rem / perSet) : Number(di.bomSetQty || rem);
+      bomSetsByLine[di.lineIndex] = bomSetsByLine[di.lineIndex] || [];
+      bomSetsByLine[di.lineIndex].push(impliedSets);
+      continue;
+    }
+
+    if (targetLine && targetLine.productId === di.productId) {
+      targetLine.deliveredQty = sign > 0
+        ? Math.min(Number(targetLine.qty || 0), Number(targetLine.deliveredQty || 0) + rem)
+        : Math.max(0, Number(targetLine.deliveredQty || 0) - rem);
       rem = 0;
     }
     if (rem > 0) {
       for (const ln of sale.items) {
         if (rem <= 0) break;
         if (ln.productId === di.productId) {
-          if (sign > 0) { const space = Math.max(0, Number(ln.qty || 0) - Number(ln.deliveredQty || 0)), add = Math.min(space, rem); ln.deliveredQty = Number(ln.deliveredQty || 0) + add; rem -= add; }
-          else { const dec = Math.min(Number(ln.deliveredQty || 0), rem); ln.deliveredQty = Math.max(0, Number(ln.deliveredQty || 0) - dec); rem -= dec; }
+          if (sign > 0) {
+            const space = Math.max(0, Number(ln.qty || 0) - Number(ln.deliveredQty || 0));
+            const add = Math.min(space, rem);
+            ln.deliveredQty = Number(ln.deliveredQty || 0) + add;
+            rem -= add;
+          } else {
+            const dec = Math.min(Number(ln.deliveredQty || 0), rem);
+            ln.deliveredQty = Math.max(0, Number(ln.deliveredQty || 0) - dec);
+            rem -= dec;
+          }
         }
       }
     }
   }
-  const st = getSaleStats(sale); sale.deliveryStatus = st.status;
-  if (sign > 0) { sale.fifoCogs = Number(sale.fifoCogs || 0) + extraCogs; sale.fifoBreakdown = [...(sale.fifoBreakdown || []), ...extraBreakdown]; sale.orderStage = 'Shipped'; }
-  else { sale.fifoCogs = Math.max(0, Number(sale.fifoCogs || 0) - extraCogs); sale.orderStage = StockControl.resolveSalesStage(sale, picklists, deliveries); }
+
+  for (const [idxStr, setsList] of Object.entries(bomSetsByLine)) {
+    const ln = sale.items[Number(idxStr)];
+    if (!ln || !setsList.length) continue;
+    const setsDelta = Math.round(Math.min(...setsList) * 1000) / 1000;
+    ln.deliveredQty = sign > 0
+      ? Math.min(Number(ln.qty || 0), Number(ln.deliveredQty || 0) + setsDelta)
+      : Math.max(0, Number(ln.deliveredQty || 0) - setsDelta);
+  }
+
+  const st = getSaleStats(sale);
+  sale.deliveryStatus = st.status;
+  if (sign > 0) {
+    sale.fifoCogs = Number(sale.fifoCogs || 0) + extraCogs;
+    sale.fifoBreakdown = [...(sale.fifoBreakdown || []), ...extraBreakdown];
+    sale.orderStage = 'Shipped';
+  } else {
+    sale.fifoCogs = Math.max(0, Number(sale.fifoCogs || 0) - extraCogs);
+    sale.orderStage = StockControl.resolveSalesStage(sale, picklists, deliveries);
+  }
   await DB.save('sales', sale);
+  return { invoiceNo: sale.invoiceNo, status: st.status, orderStage: sale.orderStage, delivered: st.delivered, ordered: st.ordered };
+}
+
+async function rollbackDeliveryAndSync(delivery) {
+  if (!delivery) return null;
+  await applyDeliveryItemsToStockAndFifo(
+    delivery.items || [], 1, `REV-${delivery.deliveryNo}`, 'DELIVERY_DELETED',
+    delivery.date || Utils.today(), delivery.fifoBreakdown || []
+  );
+  await WMSEngine.removeLogsByRef(delivery.deliveryNo);
+  await DB.remove('deliveries', delivery.id);
+  const info = delivery.refDocNo
+    ? await syncSaleWithDeliveryItems(delivery.refDocNo, delivery.items || [], -1, Number(delivery.fifoCogs || 0))
+    : null;
+  await Audit.log('DELIVERY_DELETED', 'deliveries', `Deleted ${delivery.deliveryNo}`);
+  return info;
 }
 
 export async function renderDeliveries(container) {
@@ -95,6 +225,9 @@ export async function renderDeliveries(container) {
   const sales = BranchGuard.filterRecords(allSales);
   const settings = settingsList[0] || {};
   const docModeLabel = (settings.printConfig?.deliveryDocType === 'delivery_note') ? 'Delivery Note (Letterhead)' : 'Waybill (DHL Style)';
+
+  // Physical non-BOM items (Standalone Products + Component Parts) for dispatch
+  const physicalProducts = products.filter(p => p.type !== 'bom');
 
   const openSOs = sales.filter(s => getSaleStats(s).remaining > 0);
   const totalRemPcs = openSOs.reduce((a, s) => a + getSaleStats(s).remaining, 0);
@@ -137,15 +270,43 @@ export async function renderDeliveries(container) {
     </div>`;
 
   const openDeliveryModal = (existing = null) => {
-    const isEdit = !!existing, defaultSale = !isEdit && openSOs.length ? openSOs[0] : null;
-    const d = existing || { date: Utils.today(), refDocNo: defaultSale?.invoiceNo || '', customerName: defaultSale?.customerName || '', customerPhone: '', address: defaultSale?.deliveryAddress || '', method: defaultSale?.deliveryMethod || 'Company Delivery Van', driverName: '', deliveryFee: 0, codAmount: Number(defaultSale?.dueAmount || 0), pieces: 1, weightKg: 1, status: 'Pending', notes: '', items: defaultSale ? getSaleStats(defaultSale).items.filter(i => Math.max(0, i.qty - i.deliveredQty) > 0).map((i, idx) => ({ lineIndex: idx, productId: i.productId, sku: i.sku || '', name: i.name, warehouseId: i.warehouseId || warehouses[0]?.id || '', qty: Math.max(0, i.qty - i.deliveredQty), cost: Number(i.cost || 0) })) : [] };
+    const isEdit = !!existing;
+    const defaultSale = !isEdit && openSOs.length ? openSOs[0] : null;
+    const defaultExpanded = defaultSale ? expandSaleItemsToDeliveryLines(defaultSale, products, warehouses) : [];
+    const d = existing || {
+      date: Utils.today(),
+      refDocNo: defaultSale?.invoiceNo || '',
+      customerName: defaultSale?.customerName || '',
+      customerPhone: '',
+      address: defaultSale?.deliveryAddress || '',
+      method: defaultSale?.deliveryMethod || 'Company Delivery Van',
+      driverName: '',
+      deliveryFee: 0,
+      codAmount: Number(defaultSale?.dueAmount || 0),
+      pieces: defaultExpanded.reduce((a, x) => a + Number(x.qty || 0), 0) || 1,
+      weightKg: 1,
+      status: 'Pending',
+      notes: '',
+      items: defaultExpanded
+    };
     let lines = JSON.parse(JSON.stringify(d.items || []));
+
+    const refOptions = [
+      `<option value="">-- Standalone / Manual --</option>`,
+      ...openSOs.map(s => {
+        const st = getSaleStats(s);
+        return `<option value="${s.invoiceNo}" ${s.invoiceNo === d.refDocNo ? 'selected' : ''}>${s.invoiceNo} — ${s.customerName} (${st.delivered}/${st.ordered} del, ${st.remaining} left)</option>`;
+      }),
+      ...(isEdit && d.refDocNo && !openSOs.some(s => s.invoiceNo === d.refDocNo)
+        ? [`<option value="${d.refDocNo}" selected>${d.refDocNo} — ${d.customerName} (Linked)</option>`]
+        : [])
+    ].join('');
 
     Utils.openModal(isEdit ? `Edit Delivery: ${d.deliveryNo}` : 'Create Delivery / Dispatch', `
       <form id="f-del" class="space-y-3" novalidate>
         <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
           <div><label class="text-[11px] font-semibold">Date</label><input id="dl-date" type="date" class="input-field text-xs" value="${d.date}"></div>
-          <div><label class="text-[11px] font-semibold">Ref Sales Order (Partial Allowed)</label><select id="dl-ref" class="input-field text-xs" ${isEdit ? 'disabled' : ''}><option value="">-- Standalone / Manual --</option>${openSOs.map(s => { const st = getSaleStats(s); return `<option value="${s.invoiceNo}" ${s.invoiceNo === d.refDocNo ? 'selected' : ''}>${s.invoiceNo} — ${s.customerName} (${st.delivered}/${st.ordered} del, ${st.remaining} left)</option>`; }).join('')}</select></div>
+          <div><label class="text-[11px] font-semibold">Ref Sales Order (Partial Allowed)</label><select id="dl-ref" class="input-field text-xs" ${isEdit ? 'disabled' : ''}>${refOptions}</select></div>
           <div><label class="text-[11px] font-semibold">Status</label><select id="dl-st" class="input-field text-xs"><option value="Pending" ${d.status === 'Pending' ? 'selected' : ''}>Pending</option><option value="Dispatched" ${d.status === 'Dispatched' ? 'selected' : ''}>Dispatched</option><option value="In Transit" ${d.status === 'In Transit' ? 'selected' : ''}>In Transit</option><option value="Delivered" ${d.status === 'Delivered' ? 'selected' : ''}>Delivered</option></select></div>
           <div><label class="text-[11px] font-semibold">Consignee Name *</label><input id="dl-cust" class="input-field text-xs" value="${d.customerName}"></div>
           <div><label class="text-[11px] font-semibold">Phone</label><input id="dl-ph" class="input-field text-xs" value="${d.customerPhone || ''}"></div>
@@ -162,28 +323,71 @@ export async function renderDeliveries(container) {
             <button type="button" id="dl-add-item" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
           </div>
         </div>
-        <div class="border rounded-xl overflow-x-auto max-h-56"><table class="w-full text-xs text-left"><thead class="bg-slate-50 border-b"><tr><th class="p-2">Product</th><th class="p-2">Pickup WH</th><th class="p-2 text-right">Left</th><th class="p-2 w-24 text-center">Deliver Qty</th><th class="p-2 w-8"></th></tr></thead><tbody id="dl-items-body" class="divide-y"></tbody></table></div>
+        <div class="border rounded-xl overflow-x-auto max-h-56"><table class="w-full text-xs text-left"><thead class="bg-slate-50 border-b"><tr><th class="p-2">Product / Component Part</th><th class="p-2">Pickup WH</th><th class="p-2 text-right">Left</th><th class="p-2 w-24 text-center">Deliver Qty</th><th class="p-2 w-8"></th></tr></thead><tbody id="dl-items-body" class="divide-y"></tbody></table></div>
         <div><label class="text-[11px] font-semibold">Dispatch Remarks</label><textarea id="dl-notes" rows="2" class="input-field text-xs">${d.notes || ''}</textarea></div>
         <div class="flex justify-end gap-2 pt-2 border-t"><button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button><button type="submit" id="btn-dl-submit" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> Save Delivery</button></div>
       </form>`, 'xl');
 
-    const getRemFor = (invNo, prodId, lineIdx) => {
+    const getRemFor = (invNo, line) => {
       if (!invNo) return Infinity;
-      const sale = sales.find(s => s.invoiceNo === invNo); if (!sale) return Infinity;
+      const sale = sales.find(s => s.invoiceNo === invNo);
+      if (!sale) return Infinity;
       const st = getSaleStats(sale);
-      if (lineIdx !== undefined && st.items[lineIdx]?.productId === prodId) return Math.max(0, st.items[lineIdx].qty - st.items[lineIdx].deliveredQty) + (isEdit ? (d.items || []).filter(x => x.productId === prodId && x.lineIndex === lineIdx).reduce((a, b) => a + Number(b.qty || 0), 0) : 0);
-      return st.items.filter(i => i.productId === prodId).reduce((a, i) => a + Math.max(0, i.qty - i.deliveredQty), 0) + (isEdit ? (d.items || []).filter(x => x.productId === prodId).reduce((a, b) => a + Number(b.qty || 0), 0) : 0);
+      const soLine = line.lineIndex !== undefined ? st.items[line.lineIndex] : null;
+      const soProd = soLine ? products.find(p => p.id === soLine.productId) : null;
+
+      if ((line.fromBomName || soProd?.type === 'bom') && soLine) {
+        let perSet = Number(line.compQtyPerSet || 0);
+        if (!perSet && soProd?.bom?.length) {
+          perSet = Number(soProd.bom.find(c => c.productId === line.productId)?.qty || 1);
+        }
+        const remSets = Math.max(0, soLine.qty - soLine.deliveredQty);
+        const origPartQty = isEdit
+          ? (d.items || []).filter(x => x.productId === line.productId && x.lineIndex === line.lineIndex).reduce((a, b) => a + Number(b.qty || 0), 0)
+          : 0;
+        return +(remSets * (perSet || 1)).toFixed(4) + origPartQty;
+      }
+
+      if (soLine && soLine.productId === line.productId) {
+        return Math.max(0, soLine.qty - soLine.deliveredQty) + (isEdit ? (d.items || []).filter(x => x.productId === line.productId && x.lineIndex === line.lineIndex).reduce((a, b) => a + Number(b.qty || 0), 0) : 0);
+      }
+      return st.items.filter(i => i.productId === line.productId).reduce((a, i) => a + Math.max(0, i.qty - i.deliveredQty), 0) + (isEdit ? (d.items || []).filter(x => x.productId === line.productId).reduce((a, b) => a + Number(b.qty || 0), 0) : 0);
     };
 
     const renderLines = () => {
       const invNo = document.getElementById('dl-ref').value, tbody = document.getElementById('dl-items-body');
-      document.getElementById('dl-items-hint').textContent = invNo ? `Items from ${invNo} (Edit Qty for Partial Dispatch)` : 'Standalone Dispatch Items (Deducts Stock & FIFO)';
+      document.getElementById('dl-items-hint').textContent = invNo
+        ? `Items from ${invNo} (BOMs auto-exploded to Component Parts)`
+        : 'Standalone Dispatch Items (Products & Parts — Deducts Stock & FIFO)';
       tbody.innerHTML = !lines.length ? `<tr><td colspan="5" class="p-4 text-center text-slate-400">No items added.</td></tr>` :
         lines.map((l, idx) => {
-          const prod = products.find(p => p.id === l.productId), rem = getRemFor(invNo, l.productId, l.lineIndex);
-          return `<tr><td class="p-1.5"><select data-dlp="${idx}" class="input-field line-prod-select text-xs py-1">${products.map(p => `<option value="${p.id}" ${p.id === l.productId ? 'selected' : ''}>${p.name} (${p.sku})</option>`).join('')}</select></td><td class="p-1.5"><select data-dlw="${idx}" class="input-field line-wh-select text-xs py-1">${warehouses.map(w => `<option value="${w.id}" ${w.id === l.warehouseId ? 'selected' : ''}>${w.code || w.name} (Stk: ${Number(prod?.stock?.[w.id] || 0)})</option>`).join('')}</select></td><td class="p-1.5 text-right font-bold ${rem < Infinity ? 'text-amber-700' : 'text-slate-400'}">${rem < Infinity ? rem : '—'}</td><td class="p-1.5"><input type="number" min="0" ${rem < Infinity ? `max="${rem}"` : ''} step="any" data-dlq="${idx}" class="input-field line-qty-input text-xs py-1 mx-auto" value="${l.qty}"></td><td class="p-1.5 text-center"><button type="button" data-dlrm="${idx}" class="text-rose-500 p-1"><i class="fa-solid fa-trash"></i></button></td></tr>`;
+          const prod = products.find(p => p.id === l.productId);
+          const rem = getRemFor(invNo, l);
+          const pickerPool = (prod && !physicalProducts.some(x => x.id === prod.id))
+            ? [prod, ...physicalProducts]
+            : physicalProducts;
+          return `<tr>
+            <td class="p-1.5">
+              <select data-dlp="${idx}" class="input-field line-prod-select text-xs py-1">
+                ${pickerPool.map(p => `<option value="${p.id}" ${p.id === l.productId ? 'selected' : ''}>${p.name} (${p.sku})${p.type === 'part' ? ' [Part]' : ''}</option>`).join('')}
+              </select>
+              ${l.fromBomName ? `<div class="text-[10px] text-purple-700 font-semibold mt-0.5"><i class="fa-solid fa-layer-group mr-1"></i>BOM Component: ${l.fromBomName}${l.compQtyPerSet ? ` (×${l.compQtyPerSet}/set)` : ''}</div>` : ''}
+            </td>
+            <td class="p-1.5"><select data-dlw="${idx}" class="input-field line-wh-select text-xs py-1">${warehouses.map(w => `<option value="${w.id}" ${w.id === l.warehouseId ? 'selected' : ''}>${w.code || w.name} (Stk: ${Number(prod?.stock?.[w.id] || 0)})</option>`).join('')}</select></td>
+            <td class="p-1.5 text-right font-bold ${rem < Infinity ? 'text-amber-700' : 'text-slate-400'}">${rem < Infinity ? rem : '—'}</td>
+            <td class="p-1.5"><input type="number" min="0" ${rem < Infinity ? `max="${rem}"` : ''} step="any" data-dlq="${idx}" class="input-field line-qty-input text-xs py-1 mx-auto" value="${l.qty}"></td>
+            <td class="p-1.5 text-center"><button type="button" data-dlrm="${idx}" class="text-rose-500 p-1"><i class="fa-solid fa-trash"></i></button></td>
+          </tr>`;
         }).join('');
-      tbody.querySelectorAll('[data-dlp]').forEach(el => el.onchange = () => { const p = products.find(x => x.id === el.value); lines[el.dataset.dlp].productId = p.id; lines[el.dataset.dlp].sku = p.sku || ''; lines[el.dataset.dlp].name = p.name; lines[el.dataset.dlp].cost = p.cost || 0; renderLines(); });
+      tbody.querySelectorAll('[data-dlp]').forEach(el => el.onchange = () => {
+        const p = products.find(x => x.id === el.value);
+        if (!p) return;
+        lines[el.dataset.dlp].productId = p.id;
+        lines[el.dataset.dlp].sku = p.sku || '';
+        lines[el.dataset.dlp].name = p.name;
+        lines[el.dataset.dlp].cost = p.cost || 0;
+        renderLines();
+      });
       tbody.querySelectorAll('[data-dlw]').forEach(el => el.onchange = () => { lines[el.dataset.dlw].warehouseId = el.value; });
       tbody.querySelectorAll('[data-dlq]').forEach(el => el.oninput = () => { lines[el.dataset.dlq].qty = Math.max(0, Number(el.value) || 0); });
       tbody.querySelectorAll('[data-dlrm]').forEach(el => el.onclick = () => { lines.splice(el.dataset.dlrm, 1); renderLines(); });
@@ -195,20 +399,29 @@ export async function renderDeliveries(container) {
         document.getElementById('dl-cust').value = sale.customerName || '';
         document.getElementById('dl-addr').value = sale.deliveryAddress || '';
         document.getElementById('dl-cod').value = Number(sale.dueAmount || 0);
-        lines = getSaleStats(sale).items.filter(i => Math.max(0, i.qty - i.deliveredQty) > 0).map((i, idx) => ({ lineIndex: idx, productId: i.productId, sku: i.sku || '', name: i.name, warehouseId: i.warehouseId || warehouses[0]?.id || '', qty: Math.max(0, i.qty - i.deliveredQty), cost: Number(i.cost || 0) }));
-      } else lines = [];
+        lines = expandSaleItemsToDeliveryLines(sale, products, warehouses);
+        document.getElementById('dl-pcs').value = lines.reduce((a, x) => a + Number(x.qty || 0), 0) || 1;
+      } else {
+        lines = [];
+      }
       renderLines();
     };
-    document.getElementById('dl-add-item').onclick = () => { if (products[0]) { lines.push({ productId: products[0].id, sku: products[0].sku || '', name: products[0].name, warehouseId: warehouses[0]?.id || '', qty: 1, cost: products[0].cost || 0 }); renderLines(); } };
+    document.getElementById('dl-add-item').onclick = () => {
+      const first = physicalProducts[0];
+      if (first) {
+        lines.push({ productId: first.id, sku: first.sku || '', name: first.name, fromBomName: '', compQtyPerSet: 1, bomSetQty: 0, warehouseId: warehouses[0]?.id || '', qty: 1, cost: first.cost || 0 });
+        renderLines();
+      }
+    };
     document.getElementById('dl-scan').onclick = () => runScan((code) => {
-      const m = findProdByCode(products, code);
+      const m = findProdByCode(physicalProducts, code);
       if (!m) return Utils.toast(`Barcode "${code}" not found`, 'error');
       const existingLine = lines.find(l => l.productId === m.id);
       if (existingLine) {
         existingLine.qty = Number(existingLine.qty || 0) + 1;
         Utils.toast(`+1 Qty: ${m.name} (Total: ${existingLine.qty})`);
       } else {
-        lines.push({ productId: m.id, sku: m.sku || '', name: m.name, warehouseId: warehouses[0]?.id || '', qty: 1, cost: m.cost || 0 });
+        lines.push({ productId: m.id, sku: m.sku || '', name: m.name, fromBomName: '', compQtyPerSet: 1, bomSetQty: 0, warehouseId: warehouses[0]?.id || '', qty: 1, cost: m.cost || 0 });
         Utils.toast(`Added: ${m.name}`);
       }
       renderLines();
@@ -221,15 +434,17 @@ export async function renderDeliveries(container) {
       try {
         const custName = document.getElementById('dl-cust').value.trim();
         if (!custName) return Utils.toast('Enter Consignee Name', 'error');
-        const invNo = document.getElementById('dl-ref').value, validLines = lines.filter(l => l.productId && Number(l.qty) > 0);
+        const invNo = document.getElementById('dl-ref').value;
+        const validLines = lines.filter(l => l.productId && Number(l.qty) > 0);
         if (!validLines.length && !invNo) return Utils.toast('Add at least one item to dispatch', 'error');
 
         const freshProds = await DB.getAll('products'), reqMap = {};
         for (const l of validLines) {
           BranchGuard.assertWarehouseAccess(l.warehouseId);
-          const rem = getRemFor(invNo, l.productId, l.lineIndex);
-          if (rem < Infinity && Number(l.qty) > rem) return Utils.toast(`Max remaining for ${l.name} in ${invNo} is ${rem}`, 'error');
-          const key = `${l.productId}__${l.warehouseId}`; reqMap[key] = (reqMap[key] || 0) + Number(l.qty);
+          const rem = getRemFor(invNo, l);
+          if (rem < Infinity && Number(l.qty) > rem + 0.0001) return Utils.toast(`Max remaining for ${l.name} in ${invNo} is ${rem}`, 'error');
+          const key = `${l.productId}__${l.warehouseId}`;
+          reqMap[key] = (reqMap[key] || 0) + Number(l.qty);
           const p = freshProds.find(x => x.id === l.productId);
           let stk = Number(p?.stock?.[l.warehouseId] || 0);
           if (isEdit) stk += (d.items || []).filter(x => x.productId === l.productId && x.warehouseId === l.warehouseId).reduce((a, b) => a + Number(b.qty || 0), 0);
@@ -241,20 +456,35 @@ export async function renderDeliveries(container) {
         const delNote = document.getElementById('dl-notes').value.trim();
 
         if (isEdit) {
-          await applyDeliveryItemsToStockAndFifo(d.items || [], 1, d.deliveryNo, 'DELIVERY_EDIT', delDate);
+          await applyDeliveryItemsToStockAndFifo(d.items || [], 1, d.deliveryNo, 'DELIVERY_EDIT', delDate, d.fifoBreakdown || []);
           await WMSEngine.removeLogsByRef(d.deliveryNo);
           if (d.refDocNo) await syncSaleWithDeliveryItems(d.refDocNo, d.items || [], -1, Number(d.fifoCogs || 0));
         }
 
-        const deliveryNo = d.deliveryNo || Utils.genDocNo('DEL');
-        const enriched = validLines.map(l => { const p = products.find(x => x.id === l.productId), w = warehouses.find(x => x.id === l.warehouseId); return { ...l, sku: p?.sku || l.sku || '', name: p?.name || l.name, warehouseName: w?.name || l.warehouseId, qty: Number(l.qty) }; });
+        const deliveryNo = d.deliveryNo || Utils.genDocNo('DO');
+        const enriched = validLines.map(l => {
+          const p = products.find(x => x.id === l.productId);
+          const w = warehouses.find(x => x.id === l.warehouseId);
+          const qty = Number(l.qty);
+          const perSet = Number(l.compQtyPerSet || 1);
+          const bomSetQty = l.fromBomName && perSet > 0 ? +(qty / perSet).toFixed(4) : 0;
+          return {
+            ...l,
+            sku: p?.sku || l.sku || '',
+            name: p?.name || l.name,
+            warehouseName: w?.name || l.warehouseId,
+            qty,
+            bomSetQty
+          };
+        });
         const fifoRes = await applyDeliveryItemsToStockAndFifo(enriched, -1, deliveryNo, 'DELIVERY', delDate);
         for (const en of enriched) {
           const pObj = products.find(x => x.id === en.productId);
           await WMSEngine.logMovement({
             type: 'OUT', date: delDate, warehouseId: en.warehouseId, warehouseName: en.warehouseName,
             product: pObj || { id: en.productId, name: en.name, sku: en.sku }, qty: en.qty,
-            refType: 'DELIVERY', refDocNo: `${invNo || 'DO'} (${deliveryNo})`, note: delNote || `To ${custName}`
+            refType: 'DELIVERY', refDocNo: `${invNo || 'DO'} (${deliveryNo})`,
+            note: delNote || (en.fromBomName ? `Exploded from BOM: ${en.fromBomName} (${custName})` : `To ${custName}`)
           });
         }
         if (invNo) await syncSaleWithDeliveryItems(invNo, enriched, 1, fifoRes.totalCogs, fifoRes.breakdown);
