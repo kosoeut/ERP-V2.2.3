@@ -77,126 +77,6 @@ export const WMSEngine = {
     else product.binStock[warehouseId][binId] = next;
   },
 
-  // Expand PO lines for WMS Inbound / GRN (BOM lines MUST explode into Component Parts!)
-  getInboundReceiveLines(po, products = []) {
-    const out = [];
-    const discRatio = Number(po?.subtotal) > 0
-      ? Math.max(0, (Number(po.subtotal) - Number(po.voucherDiscAmt || 0)) / Number(po.subtotal))
-      : 1;
-
-    (po?.items || []).forEach((it, idx) => {
-      const ordSets = Number(it.qty || 0);
-      const recSets = it.receivedQty !== undefined ? Number(it.receivedQty) : ordSets;
-      const remSets = Math.max(0, ordSets - recSets);
-      const prod = products.find(p => p.id === it.productId);
-      const lineNetUnitCost = Number(it.netUnitCost || it.cost || prod?.cost || 0) * discRatio;
-
-      if (prod && prod.type === 'bom' && Array.isArray(prod.bom) && prod.bom.length) {
-        const compWeights = prod.bom.map(c => {
-          const raw = products.find(x => x.id === c.productId);
-          return Math.max(0, Number(raw?.cost || 0)) * Math.max(0, Number(c.qty || 1));
-        });
-        const totalWeight = compWeights.reduce((a, b) => a + b, 0);
-
-        prod.bom.forEach((comp, cIdx) => {
-          const raw = products.find(x => x.id === comp.productId);
-          const ratio = Math.max(0, Number(comp.qty || 1));
-          const remCompQty = remSets * ratio;
-          const allocCost = ratio > 0
-            ? (totalWeight > 0
-                ? (lineNetUnitCost * (compWeights[cIdx] / totalWeight)) / ratio
-                : (lineNetUnitCost / prod.bom.length) / ratio)
-            : 0;
-
-          out.push({
-            lineIndex: idx,
-            isBomComponent: true,
-            fromBomId: prod.id,
-            fromBomSku: prod.sku || '',
-            fromBomName: prod.name || it.name,
-            bomRatio: ratio,
-            productId: comp.productId,
-            sku: raw?.sku || '',
-            name: raw?.name || comp.productId,
-            orderedQty: ordSets * ratio,
-            receivedQty: recSets * ratio,
-            remQty: remCompQty,
-            unitCost: allocCost
-          });
-        });
-      } else {
-        out.push({
-          lineIndex: idx,
-          isBomComponent: false,
-          productId: it.productId,
-          sku: prod?.sku || it.sku || '',
-          name: it.name || prod?.name || '',
-          orderedQty: ordSets,
-          receivedQty: recSets,
-          remQty: remSets,
-          unitCost: lineNetUnitCost
-        });
-      }
-    });
-
-    return out;
-  },
-
-  // Expand SO lines for WMS Outbound Dispatch (uses Picklist components if present, or explodes BOM into Component Parts!)
-  getOutboundDispatchLines(sale, pickObj, whId, products = [], whBins = []) {
-    const out = [];
-    (sale?.items || []).forEach((it, idx) => {
-      if (String(it.warehouseId || sale.warehouseId) !== String(whId)) return;
-      const ordSets = Number(it.qty || 0);
-      const delSets = it.deliveredQty !== undefined ? Number(it.deliveredQty) : ordSets;
-      const remSets = Math.max(0, ordSets - delSets);
-      const prod = products.find(p => p.id === it.productId);
-
-      if (prod && prod.type === 'bom' && Array.isArray(prod.bom) && prod.bom.length) {
-        prod.bom.forEach(comp => {
-          const raw = products.find(x => x.id === comp.productId);
-          const ratio = Math.max(0, Number(comp.qty || 1));
-          const remCompQty = remSets * ratio;
-          const pkItem = pickObj?.items?.find(x => x.productId === comp.productId && (!x.fromBomId || x.fromBomId === prod.id));
-          const bd = this.getProductBinBreakdown(raw, whId, whBins);
-          const preBinObj = pkItem?.binCode ? whBins.find(b => b.code === pkItem.binCode) : null;
-
-          out.push({
-            lineIndex: idx,
-            isBomComponent: true,
-            fromBomId: prod.id,
-            fromBomSku: prod.sku || '',
-            fromBomName: prod.name || it.name,
-            bomRatio: ratio,
-            productId: comp.productId,
-            sku: raw?.sku || '',
-            name: raw?.name || comp.productId,
-            remQty: remCompQty,
-            breakdown: bd,
-            suggestedBinId: preBinObj?.id || bd.entries[0]?.binId || ''
-          });
-        });
-      } else {
-        const pkItem = pickObj?.items?.find(x => x.productId === it.productId);
-        const bd = this.getProductBinBreakdown(prod, whId, whBins);
-        const preBinObj = pkItem?.binCode ? whBins.find(b => b.code === pkItem.binCode) : null;
-
-        out.push({
-          lineIndex: idx,
-          isBomComponent: false,
-          productId: it.productId,
-          sku: prod?.sku || it.sku || '',
-          name: it.name || prod?.name || '',
-          remQty: remSets,
-          breakdown: bd,
-          suggestedBinId: preBinObj?.id || bd.entries[0]?.binId || ''
-        });
-      }
-    });
-
-    return out;
-  },
-
   async saveBin(binData) {
     BranchGuard.assertWarehouseAccess?.(binData.warehouseId);
     const code = this.formatBinCode(binData);
@@ -348,7 +228,7 @@ export const WMSEngine = {
     }));
   },
 
-  // 1. INBOUND: Receive PO items (exploding BOM lines into Component Parts!) + Shelf/Bin + FIFO + PO GRN Sync
+  // 1. INBOUND: Receive PO items into Warehouse + Shelf/Bin + FIFO + PO GRN Sync (Auto-Explodes BOMs to Component Parts)
   async receiveFromPO({ poId, warehouseId, date = Utils.today(), note = '', lines = [] }) {
     BranchGuard.assertWarehouseAccess?.(warehouseId);
     const [purchases, products, warehouses, bins] = await Promise.all([
@@ -363,64 +243,182 @@ export const WMSEngine = {
     const activeLines = (lines || []).filter(l => Number(l.qty || 0) > 0);
     if (!activeLines.length) throw new Error('Enter Receive Qty > 0 for at least one item');
 
-    const inboundPlan = this.getInboundReceiveLines(po, products);
+    const discRatio = Number(po.subtotal) > 0
+      ? Math.max(0, (Number(po.subtotal) - Number(po.voucherDiscAmt || 0)) / Number(po.subtotal))
+      : 1;
     const grnNo = Utils.genDocNo('GRN');
     const grnItems = [];
-    const bomCompRecTracker = {};
+    const bomSetsByLine = {};
 
     for (const ln of activeLines) {
       const poItem = po.items[ln.lineIndex];
       if (!poItem) continue;
-      const planLine = inboundPlan.find(p =>
-        p.lineIndex === ln.lineIndex &&
-        String(p.productId) === String(ln.productId || poItem.productId)
-      );
-      const targetProdId = ln.productId || poItem.productId;
-      const remMax = planLine ? planLine.remQty : Math.max(0, Number(poItem.qty || 0) - Number(poItem.receivedQty ?? poItem.qty ?? 0));
-      const rq = Math.min(remMax, Math.max(0, Number(ln.qty || 0)));
+      const alreadyRec = poItem.receivedQty !== undefined ? Number(poItem.receivedQty) : Number(poItem.qty || 0);
+      const rem = Math.max(0, Number(poItem.qty || 0) - alreadyRec);
+      const poProd = products.find(p => p.id === poItem.productId);
+      const effBomUnitCost = Number(poItem.netUnitCost || poItem.cost || poProd?.cost || 0) * discRatio;
+
+      // Case A: Exploded BOM component row from WMS GRN Modal
+      if (ln.componentProductId) {
+        const compProd = products.find(p => p.id === ln.componentProductId);
+        const compQty = Math.max(0, Number(ln.qty || 0));
+        if (!compProd || compQty <= 0) continue;
+        const binObj = ln.binId ? bins.find(b => b.id === ln.binId) : null;
+        const perSet = Number(ln.compQtyPerSet || 1);
+        const impliedSets = perSet > 0 ? (compQty / perSet) : 0;
+        bomSetsByLine[ln.lineIndex] = bomSetsByLine[ln.lineIndex] || [];
+        bomSetsByLine[ln.lineIndex].push(impliedSets);
+
+        const totalBomMatCost = (poProd?.bom || []).reduce((s, c) => {
+          const r = products.find(x => x.id === c.productId);
+          return s + (Number(r?.cost || 0) * Number(c.qty || 0));
+        }, 0);
+        const compUnitCost = totalBomMatCost > 0 && effBomUnitCost > 0
+          ? Math.round((Number(compProd.cost || 0) / totalBomMatCost) * effBomUnitCost)
+          : Number(compProd.cost || 0);
+
+        compProd.stock = compProd.stock || {};
+        compProd.stock[wh.id] = Number(compProd.stock[wh.id] || 0) + compQty;
+        if (compUnitCost > 0) compProd.cost = compUnitCost;
+        if (binObj) this.adjustProductBinStock(compProd, wh.id, binObj.id, compQty);
+        await DB.save('products', compProd);
+
+        await FIFO.addLayer({
+          productId: compProd.id,
+          warehouseId: wh.id,
+          qty: compQty,
+          unitCost: compUnitCost,
+          date,
+          refNo: po.poNo,
+          source: `WMS-GRN:${grnNo}`
+        });
+
+        grnItems.push({
+          productId: compProd.id,
+          sku: compProd.sku || '',
+          name: compProd.name || '',
+          fromBomName: poItem.name || poProd?.name || '',
+          warehouseId: wh.id,
+          binId: binObj?.id || '',
+          binCode: binObj?.code || '',
+          qty: compQty,
+          rejectedQty: 0,
+          cost: compUnitCost
+        });
+
+        await this.logMovement({
+          type: 'IN',
+          date,
+          warehouseId: wh.id,
+          warehouseName: wh.name,
+          product: compProd,
+          qty: compQty,
+          toBin: binObj,
+          refType: 'PO',
+          refDocNo: `${po.poNo} (${grnNo})`,
+          note: note || `Exploded from BOM: ${poItem.name} (${po.supplierName})`
+        });
+        continue;
+      }
+
+      // Case B: Unexploded BOM PO line passed directly -> Explode into Component Parts automatically
+      if (poProd?.type === 'bom' && Array.isArray(poProd.bom) && poProd.bom.length) {
+        const rq = Math.min(rem, Math.max(0, Number(ln.qty || 0)));
+        if (rq <= 0) continue;
+        const binObj = ln.binId ? bins.find(b => b.id === ln.binId) : null;
+        const totalBomMatCost = poProd.bom.reduce((s, c) => {
+          const r = products.find(x => x.id === c.productId);
+          return s + (Number(r?.cost || 0) * Number(c.qty || 0));
+        }, 0);
+
+        for (const comp of poProd.bom) {
+          const compProd = products.find(p => p.id === comp.productId);
+          const compQty = +(Number(comp.qty || 1) * rq).toFixed(4);
+          if (!compProd || compQty <= 0) continue;
+          const compUnitCost = totalBomMatCost > 0 && effBomUnitCost > 0
+            ? Math.round((Number(compProd.cost || 0) / totalBomMatCost) * effBomUnitCost)
+            : Number(compProd.cost || 0);
+
+          compProd.stock = compProd.stock || {};
+          compProd.stock[wh.id] = Number(compProd.stock[wh.id] || 0) + compQty;
+          if (compUnitCost > 0) compProd.cost = compUnitCost;
+          if (binObj) this.adjustProductBinStock(compProd, wh.id, binObj.id, compQty);
+          await DB.save('products', compProd);
+
+          await FIFO.addLayer({
+            productId: compProd.id,
+            warehouseId: wh.id,
+            qty: compQty,
+            unitCost: compUnitCost,
+            date,
+            refNo: po.poNo,
+            source: `WMS-GRN:${grnNo}`
+          });
+
+          grnItems.push({
+            productId: compProd.id,
+            sku: compProd.sku || '',
+            name: compProd.name || '',
+            fromBomName: poItem.name || poProd.name || '',
+            warehouseId: wh.id,
+            binId: binObj?.id || '',
+            binCode: binObj?.code || '',
+            qty: compQty,
+            rejectedQty: 0,
+            cost: compUnitCost
+          });
+
+          await this.logMovement({
+            type: 'IN',
+            date,
+            warehouseId: wh.id,
+            warehouseName: wh.name,
+            product: compProd,
+            qty: compQty,
+            toBin: binObj,
+            refType: 'PO',
+            refDocNo: `${po.poNo} (${grnNo})`,
+            note: note || `Exploded from BOM: ${poItem.name} (${po.supplierName})`
+          });
+        }
+        poItem.receivedQty = alreadyRec + rq;
+        continue;
+      }
+
+      // Case C: Standard Product
+      const rq = Math.min(rem, Math.max(0, Number(ln.qty || 0)));
       if (rq <= 0) continue;
-
-      const prod = products.find(p => p.id === targetProdId);
       const binObj = ln.binId ? bins.find(b => b.id === ln.binId) : null;
-      const effCost = planLine ? planLine.unitCost : Number(poItem.netUnitCost || poItem.cost || prod?.cost || 0);
 
-      if (prod) {
-        prod.stock = prod.stock || {};
-        prod.stock[wh.id] = Number(prod.stock[wh.id] || 0) + rq;
-        if (effCost > 0) prod.cost = Math.round(effCost);
-        if (binObj) this.adjustProductBinStock(prod, wh.id, binObj.id, rq);
-        await DB.save('products', prod);
+      if (poProd) {
+        poProd.stock = poProd.stock || {};
+        poProd.stock[wh.id] = Number(poProd.stock[wh.id] || 0) + rq;
+        if (effBomUnitCost > 0) poProd.cost = Math.round(effBomUnitCost);
+        if (binObj) this.adjustProductBinStock(poProd, wh.id, binObj.id, rq);
+        await DB.save('products', poProd);
       }
 
       await FIFO.addLayer({
-        productId: targetProdId,
+        productId: poItem.productId,
         warehouseId: wh.id,
         qty: rq,
-        unitCost: effCost,
+        unitCost: effBomUnitCost,
         date,
         refNo: po.poNo,
         source: `WMS-GRN:${grnNo}`
       });
 
-      if (planLine?.isBomComponent) {
-        bomCompRecTracker[ln.lineIndex] = bomCompRecTracker[ln.lineIndex] || {};
-        bomCompRecTracker[ln.lineIndex][targetProdId] = (bomCompRecTracker[ln.lineIndex][targetProdId] || 0) + rq;
-      } else {
-        const alreadyRec = poItem.receivedQty !== undefined ? Number(poItem.receivedQty) : Number(poItem.qty || 0);
-        poItem.receivedQty = alreadyRec + rq;
-      }
-
+      poItem.receivedQty = alreadyRec + rq;
       grnItems.push({
-        productId: targetProdId,
-        sku: prod?.sku || planLine?.sku || '',
-        name: prod?.name || planLine?.name || poItem.name || '',
-        fromBomName: planLine?.fromBomName || '',
+        productId: poItem.productId,
+        sku: poItem.sku || poProd?.sku || '',
+        name: poItem.name || poProd?.name || '',
         warehouseId: wh.id,
         binId: binObj?.id || '',
         binCode: binObj?.code || '',
         qty: rq,
         rejectedQty: 0,
-        cost: effCost
+        cost: effBomUnitCost
       });
 
       await this.logMovement({
@@ -428,34 +426,24 @@ export const WMSEngine = {
         date,
         warehouseId: wh.id,
         warehouseName: wh.name,
-        product: prod || { id: targetProdId, name: planLine?.name || poItem.name },
+        product: poProd || { id: poItem.productId, name: poItem.name },
         qty: rq,
         toBin: binObj,
         refType: 'PO',
         refDocNo: `${po.poNo} (${grnNo})`,
-        note: note || (planLine?.fromBomName ? `GRN from ${po.supplierName} (BOM: ${planLine.fromBomName})` : `Received from ${po.supplierName}`)
+        note: note || `Received from ${po.supplierName}`
       });
+    }
+
+    for (const [idxStr, setsList] of Object.entries(bomSetsByLine)) {
+      const poItem = po.items[Number(idxStr)];
+      if (!poItem || !setsList.length) continue;
+      const setsRec = Math.min(...setsList);
+      const prevRec = poItem.receivedQty !== undefined ? Number(poItem.receivedQty) : 0;
+      poItem.receivedQty = Math.min(Number(poItem.qty || 0), prevRec + Math.round(setsRec * 1000) / 1000);
     }
 
     if (!grnItems.length) throw new Error('No valid quantities to receive');
-
-    // Sync parent BOM line receivedQty based on completed component sets
-    for (const [idxStr, compMap] of Object.entries(bomCompRecTracker)) {
-      const idx = Number(idxStr);
-      const poItem = po.items[idx];
-      const bomProd = products.find(p => p.id === poItem?.productId);
-      if (!poItem || !bomProd || !Array.isArray(bomProd.bom) || !bomProd.bom.length) continue;
-
-      const prevRecSets = poItem.receivedQty !== undefined ? Number(poItem.receivedQty) : 0;
-      let minSetsFromBatch = Infinity;
-      bomProd.bom.forEach(c => {
-        const got = Number(compMap[c.productId] || 0);
-        const ratio = Math.max(1, Number(c.qty || 1));
-        minSetsFromBatch = Math.min(minSetsFromBatch, Math.floor(got / ratio));
-      });
-      const addedSets = minSetsFromBatch === Infinity ? 0 : Math.max(0, minSetsFromBatch);
-      poItem.receivedQty = Math.min(Number(poItem.qty || 0), prevRecSets + addedSets);
-    }
 
     po.receivingStatus = calcReceivingStatus(po.items);
     po.receipts = [...(po.receipts || []), {
@@ -474,7 +462,7 @@ export const WMSEngine = {
     return { grnNo, po };
   },
 
-  // 2. OUTBOUND: Pick Component Parts / Standalone Products from Shelf/Bin & Dispatch SO + FIFO + Delivery Note Sync
+  // 2. OUTBOUND: Pick from Shelf/Bin & Dispatch Sales Order + FIFO + Delivery Note Sync (Explodes BOMs to Component Parts)
   async dispatchForSO({ saleId, warehouseId, date = Utils.today(), driverName = '', method = 'Company Delivery Van', note = '', lines = [] }) {
     BranchGuard.assertWarehouseAccess?.(warehouseId);
     const [sales, products, warehouses, bins, customers, picklists] = await Promise.all([
@@ -491,22 +479,65 @@ export const WMSEngine = {
     const activeLines = (lines || []).filter(l => Number(l.qty || 0) > 0);
     if (!activeLines.length) throw new Error('Enter Dispatch Qty > 0 for at least one item');
 
-    const relPick = picklists.find(pk => pk.refSaleId === sale.id || pk.refInvoiceNo === sale.invoiceNo);
-    const outPlan = this.getOutboundDispatchLines(sale, relPick, wh.id, products, bins);
+    const expandedLines = [];
+    const bomSetsByLine = {};
 
-    // Validate stock on actual physical items (Component Parts for BOM, or Standalone Products)
-    const usageByProd = {};
     for (const ln of activeLines) {
       const soItem = sale.items[ln.lineIndex];
       if (!soItem) continue;
-      const targetProdId = ln.productId || soItem.productId;
-      const planLine = outPlan.find(p => p.lineIndex === ln.lineIndex && String(p.productId) === String(targetProdId));
-      const rem = planLine ? planLine.remQty : Math.max(0, Number(soItem.qty || 0) - Number(soItem.deliveredQty ?? soItem.qty ?? 0));
-      const dq = Number(ln.qty || 0);
-      if (dq > rem) throw new Error(`Cannot dispatch more than remaining (${rem}) for ${planLine?.name || soItem.name}`);
-      usageByProd[targetProdId] = (usageByProd[targetProdId] || 0) + dq;
+      const alreadyDel = soItem.deliveredQty !== undefined ? Number(soItem.deliveredQty) : Number(soItem.qty || 0);
+      const rem = Math.max(0, Number(soItem.qty || 0) - alreadyDel);
+      const soProd = products.find(p => p.id === soItem.productId);
+
+      if (ln.componentProductId) {
+        const perSet = Number(ln.compQtyPerSet || 1);
+        const impliedSets = perSet > 0 ? (Number(ln.qty || 0) / perSet) : 0;
+        if (impliedSets > rem + 0.0001) {
+          throw new Error(`Cannot dispatch more than remaining (${rem} set) for ${soItem.name}`);
+        }
+        bomSetsByLine[ln.lineIndex] = bomSetsByLine[ln.lineIndex] || [];
+        bomSetsByLine[ln.lineIndex].push(impliedSets);
+        expandedLines.push({
+          lineIndex: ln.lineIndex,
+          productId: ln.componentProductId,
+          qty: Number(ln.qty || 0),
+          binId: ln.binId || '',
+          fromBomName: soItem.name || soProd?.name || '',
+          bomSetQty: impliedSets
+        });
+      } else if (soProd?.type === 'bom' && Array.isArray(soProd.bom) && soProd.bom.length) {
+        const dqSets = Number(ln.qty || 0);
+        if (dqSets > rem) throw new Error(`Cannot dispatch more than remaining (${rem}) for ${soItem.name}`);
+        bomSetsByLine[ln.lineIndex] = bomSetsByLine[ln.lineIndex] || [];
+        bomSetsByLine[ln.lineIndex].push(dqSets);
+        for (const comp of soProd.bom) {
+          expandedLines.push({
+            lineIndex: ln.lineIndex,
+            productId: comp.productId,
+            qty: +(Number(comp.qty || 1) * dqSets).toFixed(4),
+            binId: ln.binId || '',
+            fromBomName: soItem.name || soProd.name || '',
+            bomSetQty: dqSets
+          });
+        }
+      } else {
+        const dq = Number(ln.qty || 0);
+        if (dq > rem) throw new Error(`Cannot dispatch more than remaining (${rem}) for ${soItem.name}`);
+        expandedLines.push({
+          lineIndex: ln.lineIndex,
+          productId: soItem.productId,
+          qty: dq,
+          binId: ln.binId || '',
+          fromBomName: '',
+          bomSetQty: 0
+        });
+      }
     }
 
+    const usageByProd = {};
+    for (const ex of expandedLines) {
+      usageByProd[ex.productId] = (usageByProd[ex.productId] || 0) + Number(ex.qty || 0);
+    }
     for (const [pid, needQty] of Object.entries(usageByProd)) {
       const prod = products.find(p => p.id === pid);
       const avail = Number(prod?.stock?.[wh.id] || 0);
@@ -515,23 +546,20 @@ export const WMSEngine = {
       }
     }
 
-    const delNo = Utils.genDocNo('DEL');
+    const delNo = Utils.genDocNo('DO');
     const dispatchItems = [];
     let batchCogs = 0;
     const batchBreakdown = [];
-    const bomCompDelTracker = {};
 
-    for (const ln of activeLines) {
-      const soItem = sale.items[ln.lineIndex];
+    for (const ex of expandedLines) {
+      const soItem = sale.items[ex.lineIndex];
       if (!soItem) continue;
-      const targetProdId = ln.productId || soItem.productId;
-      const planLine = outPlan.find(p => p.lineIndex === ln.lineIndex && String(p.productId) === String(targetProdId));
-      const dq = Number(ln.qty || 0);
-      const prod = products.find(p => p.id === targetProdId);
-      const binObj = ln.binId ? bins.find(b => b.id === ln.binId) : null;
+      const dq = Number(ex.qty || 0);
+      const prod = products.find(p => p.id === ex.productId);
+      const binObj = ex.binId ? bins.find(b => b.id === ex.binId) : null;
 
       const fRes = await FIFO.consume({
-        productId: targetProdId,
+        productId: ex.productId,
         warehouseId: wh.id,
         qty: dq,
         fallbackCost: Number(prod?.cost || soItem.cost || 0)
@@ -546,21 +574,19 @@ export const WMSEngine = {
         await DB.save('products', prod);
       }
 
-      if (planLine?.isBomComponent) {
-        bomCompDelTracker[ln.lineIndex] = bomCompDelTracker[ln.lineIndex] || {};
-        bomCompDelTracker[ln.lineIndex][targetProdId] = (bomCompDelTracker[ln.lineIndex][targetProdId] || 0) + dq;
-      } else {
+      if (!ex.fromBomName) {
         const alreadyDel = soItem.deliveredQty !== undefined ? Number(soItem.deliveredQty) : Number(soItem.qty || 0);
         soItem.deliveredQty = alreadyDel + dq;
       }
       soItem.fifoLineCost = Number(soItem.fifoLineCost || 0) + fRes.totalCost;
 
       dispatchItems.push({
-        lineIndex: ln.lineIndex,
-        productId: targetProdId,
-        sku: prod?.sku || planLine?.sku || soItem.sku || '',
-        name: prod?.name || planLine?.name || soItem.name || '',
-        fromBomName: planLine?.fromBomName || '',
+        lineIndex: ex.lineIndex,
+        productId: ex.productId,
+        sku: prod?.sku || soItem.sku || '',
+        name: prod?.name || soItem.name || '',
+        fromBomName: ex.fromBomName || '',
+        bomSetQty: ex.bomSetQty || 0,
         warehouseId: wh.id,
         warehouseName: wh.name,
         binId: binObj?.id || '',
@@ -574,31 +600,21 @@ export const WMSEngine = {
         date,
         warehouseId: wh.id,
         warehouseName: wh.name,
-        product: prod || { id: targetProdId, name: planLine?.name || soItem.name },
+        product: prod || { id: ex.productId, name: soItem.name },
         qty: dq,
         fromBin: binObj || 'UNASSIGNED',
         refType: 'SO',
         refDocNo: `${sale.invoiceNo} (${delNo})`,
-        note: note || (planLine?.fromBomName ? `Dispatched to ${sale.customerName} (BOM: ${planLine.fromBomName})` : `Dispatched to ${sale.customerName}`)
+        note: note || (ex.fromBomName ? `Exploded from BOM: ${ex.fromBomName} (${sale.customerName})` : `Dispatched to ${sale.customerName}`)
       });
     }
 
-    // Sync parent BOM line deliveredQty based on dispatched component sets
-    for (const [idxStr, compMap] of Object.entries(bomCompDelTracker)) {
-      const idx = Number(idxStr);
-      const soItem = sale.items[idx];
-      const bomProd = products.find(p => p.id === soItem?.productId);
-      if (!soItem || !bomProd || !Array.isArray(bomProd.bom) || !bomProd.bom.length) continue;
-
-      const prevDelSets = soItem.deliveredQty !== undefined ? Number(soItem.deliveredQty) : 0;
-      let minSetsFromBatch = Infinity;
-      bomProd.bom.forEach(c => {
-        const sent = Number(compMap[c.productId] || 0);
-        const ratio = Math.max(1, Number(c.qty || 1));
-        minSetsFromBatch = Math.min(minSetsFromBatch, Math.floor(sent / ratio));
-      });
-      const addedSets = minSetsFromBatch === Infinity ? 0 : Math.max(0, minSetsFromBatch);
-      soItem.deliveredQty = Math.min(Number(soItem.qty || 0), prevDelSets + addedSets);
+    for (const [idxStr, setsList] of Object.entries(bomSetsByLine)) {
+      const soItem = sale.items[Number(idxStr)];
+      if (!soItem || !setsList.length) continue;
+      const setsSent = Math.min(...setsList);
+      const alreadyDel = soItem.deliveredQty !== undefined ? Number(soItem.deliveredQty) : 0;
+      soItem.deliveredQty = Math.min(Number(soItem.qty || 0), alreadyDel + Math.round(setsSent * 1000) / 1000);
     }
 
     const cust = customers.find(c => c.id === sale.customerId);
@@ -632,7 +648,6 @@ export const WMSEngine = {
     for (const pk of picklists) {
       if ((pk.refSaleId === sale.id || pk.refInvoiceNo === sale.invoiceNo) && pk.status !== 'Picked') {
         pk.status = 'Picked';
-        (pk.items || []).forEach(pi => { pi.picked = true; });
         await DB.save('picklists', pk);
       }
     }
@@ -667,7 +682,7 @@ export const WMSEngine = {
     if (binObj) this.adjustProductBinStock(prod, wh.id, binObj.id, isIn ? q : -q);
     await DB.save('products', prod);
 
-    const ref = String(refDocNo || '').trim() || Utils.genDocNo(isIn ? 'WMS-IN' : 'WMS-OUT');
+    const ref = String(refDocNo || '').trim() || Utils.genDocNo(isIn ? 'DIR-IN' : 'DIR-OUT');
     if (isIn) {
       await FIFO.addLayer({
         productId: prod.id,
