@@ -180,12 +180,25 @@ export const Utils = {
       : `${cur.symbol || cur.code}${formatted}`;
   },
 
-  today() { return new Date().toISOString().split('T')[0]; },
+  today() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  },
+
+  nowLocal() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  },
 
   addDays(dateStr, days) {
-    const d = new Date(dateStr || this.today());
+    const base = String(dateStr || this.today()).slice(0, 10);
+    const [y, m, day] = base.split('-').map(Number);
+    const d = (y && m && day) ? new Date(y, m - 1, day) : new Date();
     d.setDate(d.getDate() + (Number(days) || 0));
-    return d.toISOString().split('T')[0];
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   },
 
   genDocNo(prefix) {
