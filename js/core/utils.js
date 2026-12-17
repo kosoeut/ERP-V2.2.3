@@ -22,13 +22,25 @@ function stripPrintMmk(html) {
   });
 }
 
+// Upgrade faint grey text colors (#94a3b8 / #64748b) in print body/totals to crisp readable #334155
+function normalizePrintMutedColor(html) {
+  return String(html || '').replace(/(^|[;\s"'])color\s*:\s*(?:#94a3b8|#64748b|#475569)\b/gi, '$1color:#334155');
+}
+
+// Bump only SKU label font size by 1 step (10px -> 11px) in print output without changing other text sizes
+function bumpPrintSkuFontSize(html) {
+  return String(html || '').replace(/(<[^>]*\bSKU:[^>]*>)/gi, tag =>
+    tag.replace(/font-size\s*:\s*10px/gi, 'font-size:11px')
+  );
+}
+
 function formatPrintTotalsCard(cleanTotalsHTML, accent = '#1e40af') {
   const raw = String(cleanTotalsHTML || '').trim();
   if (!raw) return '';
 
   const divMatches = [...raw.matchAll(/<div[^>]*>([\s\S]*?)<\/div>/gi)];
   if (!divMatches.length) {
-    return `<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 16px; text-align:right; font-size:12px; line-height:1.65;">${raw}</div>`;
+    return `<div style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:10px; padding:12px 16px; text-align:right; font-size:12px; line-height:1.65; color:#1e293b;">${raw}</div>`;
   }
 
   const rowsHtml = [];
@@ -56,26 +68,26 @@ function formatPrintTotalsCard(cleanTotalsHTML, accent = '#1e40af') {
     } else if (isDiscOrPaid) {
       rowsHtml.push(`
         <div style="display:flex; justify-content:space-between; align-items:center; gap:20px; padding:3px 0; color:#047857;">
-          <span>${label}</span>
-          <span style="font-weight:700;">${val}</span>
+          <span style="color:#1e293b;">${label}</span>
+          <span style="font-weight:700; color:#047857;">${val}</span>
         </div>`);
     } else if (isDue) {
       rowsHtml.push(`
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:20px; padding:3px 0; color:${isZeroDue ? '#64748b' : '#b91c1c'};">
-          <span style="font-weight:${isZeroDue ? '500' : '700'};">${label}</span>
-          <span style="font-weight:${isZeroDue ? '600' : '800'};">${val}</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:20px; padding:3px 0; color:${isZeroDue ? '#334155' : '#b91c1c'};">
+          <span style="color:#1e293b; font-weight:${isZeroDue ? '600' : '700'};">${label}</span>
+          <span style="color:${isZeroDue ? '#334155' : '#b91c1c'}; font-weight:${isZeroDue ? '700' : '800'};">${val}</span>
         </div>`);
     } else {
       rowsHtml.push(`
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:20px; padding:3px 0; color:#475569;">
-          <span>${label}</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:20px; padding:3px 0; color:#1e293b;">
+          <span style="color:#334155; font-weight:600;">${label}</span>
           <span style="font-weight:700; color:#0f172a;">${val}</span>
         </div>`);
     }
   }
 
   return `
-    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 16px; font-size:11.5px; line-height:1.5;">
+    <div style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:10px; padding:12px 16px; font-size:11.5px; line-height:1.5; color:#1e293b;">
       ${rowsHtml.join('')}
     </div>`;
 }
@@ -109,12 +121,17 @@ function injectDocPageStyle(pc = {}, isThermal = false) {
   styleEl.textContent = `
     @media print {
       @page { size: ${pageSize}; margin: ${mt}mm ${mr}mm ${mb}mm ${ml}mm; }
-      #print-area .print-a4 { --print-accent: ${accent}; font-variant-numeric: tabular-nums; }
+      #print-area .print-a4 {
+        --print-accent: ${accent};
+        font-variant-numeric: tabular-nums;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
       #print-area .print-a4 table { width: 100%; border-collapse: collapse; margin-top: 12px; border: none !important; }
       #print-area .print-a4 thead th {
-        background: #f8fafc !important;
-        color: #334155 !important;
-        border-top: 1px solid #e2e8f0 !important;
+        background: #e2e8f0 !important;
+        color: #0f172a !important;
+        border-top: 1px solid #cbd5e1 !important;
         border-left: none !important;
         border-right: none !important;
         border-bottom: 2px solid ${accent} !important;
@@ -588,8 +605,8 @@ export const Utils = {
     const area = document.getElementById('print-area');
     if (!area) return;
 
-    const cleanBodyHTML = stripPrintMmk(bodyHTML);
-    const cleanTotalsHTML = stripPrintMmk(totalsHTML);
+    const cleanBodyHTML = bumpPrintSkuFontSize(normalizePrintMutedColor(stripPrintMmk(bodyHTML)));
+    const cleanTotalsHTML = normalizePrintMutedColor(stripPrintMmk(totalsHTML));
 
     injectDocPageStyle(pc, isThermal);
 
@@ -610,7 +627,7 @@ export const Utils = {
           </div>
           ${cleanBodyHTML}
           <div style="margin-top:8px; text-align:right;">${cleanTotalsHTML}</div>
-          <p style="text-align:center; margin-top:10px; font-size:10px;">${pc.footerNote || ''}</p>
+          <p style="text-align:center; margin-top:10px; font-size:10px; color:#334155;">${pc.footerNote || ''}</p>
         </div>`;
     } else {
       const lhMode = pc.letterheadMode || 'standard';
@@ -637,9 +654,9 @@ export const Utils = {
             ${logoImg}
             <div>
               <h1 style="font-size:21px; font-weight:800; color:${accent}; margin:0; line-height:1.2;">${settings.companyName || 'SmartBiz ERP'}</h1>
-              ${pc.showCompanyAddress !== false && settings.address ? `<p style="font-size:11px; color:#475569; margin:3px 0 1px 0;">${this.nl2br(settings.address)}</p>` : ''}
-              ${pc.showCompanyContact !== false && (settings.phone || settings.email) ? `<p style="font-size:11px; color:#475569; margin:0;">${settings.phone ? 'Tel: ' + settings.phone : ''} ${settings.email ? '| ' + settings.email : ''}</p>` : ''}
-              ${pc.showTaxId && settings.taxId ? `<p style="font-size:11px; color:#334155; margin:2px 0 0 0;"><strong>Tax ID:</strong> ${settings.taxId}</p>` : ''}
+              ${pc.showCompanyAddress !== false && settings.address ? `<p style="font-size:11px; color:#334155; margin:3px 0 1px 0;">${this.nl2br(settings.address)}</p>` : ''}
+              ${pc.showCompanyContact !== false && (settings.phone || settings.email) ? `<p style="font-size:11px; color:#334155; margin:0;">${settings.phone ? 'Tel: ' + settings.phone : ''} ${settings.email ? '| ' + settings.email : ''}</p>` : ''}
+              ${pc.showTaxId && settings.taxId ? `<p style="font-size:11px; color:#1e293b; margin:2px 0 0 0;"><strong>Tax ID:</strong> ${settings.taxId}</p>` : ''}
             </div>
           </div>`;
       }
@@ -654,19 +671,19 @@ export const Utils = {
           ${dividerHtml}
 
           <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:14px;">
-            <div style="flex:1; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px 12px; font-size:11.5px;">
-              <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; margin-bottom:2px;">${partyTitle}</div>
+            <div style="flex:1; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:6px; padding:10px 12px; font-size:11.5px; color:#1e293b;">
+              <div style="font-size:10px; font-weight:700; color:#334155; text-transform:uppercase; margin-bottom:2px;">${partyTitle}</div>
               <div style="font-size:13.5px; font-weight:800; color:#0f172a;">${partyName}</div>
-              ${partyMeta ? `<div style="color:#475569; margin-top:3px;">${partyMeta}</div>` : ''}
+              ${partyMeta ? `<div style="color:#1e293b; margin-top:3px;">${partyMeta}</div>` : ''}
             </div>
 
             <div style="min-width:215px; text-align:right; padding:4px 2px;">
               <h2 style="font-size:18px; font-weight:800; color:#0f172a; margin:0; text-transform:uppercase; letter-spacing:0.02em;">${title}</h2>
               <p style="font-size:12.5px; font-weight:800; color:${accent}; margin:3px 0;">${docNo}</p>
               ${statusBadge ? `<div style="display:inline-block; font-size:10px; font-weight:700; padding:2px 8px; border:1px solid ${accent}; color:${accent}; border-radius:4px; margin-bottom:4px;">${statusBadge}</div>` : ''}
-              <p style="font-size:11px; margin:2px 0; color:#334155;"><strong>Date:</strong> ${date}</p>
-              ${dueDate ? `<p style="font-size:11px; margin:2px 0; color:#334155;"><strong>Due Date:</strong> ${dueDate}</p>` : ''}
-              ${pc.headerNote ? `<p style="font-size:10.5px; color:#64748b; margin:4px 0 0 0;">${this.nl2br(pc.headerNote)}</p>` : ''}
+              <p style="font-size:11px; margin:2px 0; color:#1e293b;"><strong>Date:</strong> ${date}</p>
+              ${dueDate ? `<p style="font-size:11px; margin:2px 0; color:#1e293b;"><strong>Due Date:</strong> ${dueDate}</p>` : ''}
+              ${pc.headerNote ? `<p style="font-size:10.5px; color:#334155; margin:4px 0 0 0;">${this.nl2br(pc.headerNote)}</p>` : ''}
             </div>
           </div>
 
@@ -675,12 +692,12 @@ export const Utils = {
           <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-top:18px; gap:20px; page-break-inside:avoid;">
             <div style="flex:1; min-width:0;">
               ${hasTerms ? `
-                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:11px 14px; font-size:11px; color:#475569; line-height:1.55;">
-                  <div style="font-size:10px; font-weight:800; color:#334155; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:4px;">TERMS &amp; CONDITIONS</div>
-                  <div>${this.nl2br(pc.termsText)}</div>
+                <div style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:10px; padding:11px 14px; font-size:11px; color:#1e293b; line-height:1.55;">
+                  <div style="font-size:10px; font-weight:800; color:#0f172a; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:4px;">TERMS &amp; CONDITIONS</div>
+                  <div style="color:#1e293b;">${this.nl2br(pc.termsText)}</div>
                 </div>` : ''}
               ${hasBank ? `
-                <div style="${hasTerms ? 'margin-top:10px;' : ''} font-size:11px; color:#475569; line-height:1.5;">
+                <div style="${hasTerms ? 'margin-top:10px;' : ''} font-size:11px; color:#1e293b; line-height:1.5;">
                   <strong style="color:#0f172a;">Bank Account:</strong> ${this.nl2br(settings.bankInfo)}
                 </div>` : ''}
             </div>
@@ -688,13 +705,13 @@ export const Utils = {
           </div>
 
           ${pc.showSignatures !== false ? `
-            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:32px; margin-top:${sigGapPx}px; text-align:center; font-size:11px; font-weight:600; color:#334155; page-break-inside:avoid;">
-              <div style="border-top:1px solid #cbd5e1; padding-top:7px;">Prepared By</div>
-              <div style="border-top:1px solid #cbd5e1; padding-top:7px;">Approved By</div>
-              <div style="border-top:1px solid #cbd5e1; padding-top:7px;">Received / Customer Sign</div>
+            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:32px; margin-top:${sigGapPx}px; text-align:center; font-size:11px; font-weight:600; color:#1e293b; page-break-inside:avoid;">
+              <div style="border-top:1px solid #94a3b8; padding-top:7px;">Prepared By</div>
+              <div style="border-top:1px solid #94a3b8; padding-top:7px;">Approved By</div>
+              <div style="border-top:1px solid #94a3b8; padding-top:7px;">Received / Customer Sign</div>
             </div>` : ''}
 
-          ${pc.footerNote ? `<p style="text-align:center; margin-top:22px; font-size:10.5px; color:#94a3b8;">${pc.footerNote}</p>` : ''}
+          ${pc.footerNote ? `<p style="text-align:center; margin-top:22px; font-size:10.5px; color:#334155;">${pc.footerNote}</p>` : ''}
         </div>`;
     }
     setTimeout(() => window.print(), 150);
@@ -715,7 +732,7 @@ export const Utils = {
         <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:3px solid #f59e0b; padding-bottom:10px; margin-bottom:12px;">
           <div>
             <div style="font-size:20px; font-weight:800; color:#0f172a;">DELIVERY WAYBILL</div>
-            <div style="font-size:12px; color:#475569;">${settings.companyName || 'SmartBiz ERP'} • ${settings.phone || ''}</div>
+            <div style="font-size:12px; color:#334155;">${settings.companyName || 'SmartBiz ERP'} • ${settings.phone || ''}</div>
           </div>
           <div style="text-align:right;">
             <svg id="wb-print-bc"></svg>
@@ -723,13 +740,13 @@ export const Utils = {
           </div>
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
-          <div style="border:1px solid #cbd5e1; padding:10px; border-radius:6px;">
-            <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase;">Consignee / Ship To</div>
-            <div style="font-size:14px; font-weight:800; margin-top:2px;">${delivery.customerName || '-'}</div>
+          <div style="background:#f1f5f9; border:1px solid #cbd5e1; padding:10px; border-radius:6px; color:#1e293b;">
+            <div style="font-size:10px; font-weight:700; color:#334155; text-transform:uppercase;">Consignee / Ship To</div>
+            <div style="font-size:14px; font-weight:800; margin-top:2px; color:#0f172a;">${delivery.customerName || '-'}</div>
             <div>${delivery.customerPhone || ''}</div>
             <div style="margin-top:4px;">${this.nl2br(delivery.address || 'Showroom Pickup')}</div>
           </div>
-          <div style="border:1px solid #cbd5e1; padding:10px; border-radius:6px;">
+          <div style="background:#f1f5f9; border:1px solid #cbd5e1; padding:10px; border-radius:6px; color:#1e293b;">
             <div><strong>DO No:</strong> ${delivery.deliveryNo || '-'}</div>
             <div><strong>Ref Invoice:</strong> ${delivery.refDocNo || 'Standalone'}</div>
             <div><strong>Date:</strong> ${delivery.date || this.today()}</div>
@@ -740,10 +757,10 @@ export const Utils = {
         <table>
           <thead><tr><th>#</th><th>Item Description</th><th>Pickup Location</th><th style="text-align:right;">Qty</th></tr></thead>
           <tbody>
-            ${(delivery.items || []).map((i, idx) => `<tr><td>${idx + 1}</td><td><strong>${i.name || ''}</strong></td><td>${i.warehouseName || '-'}${i.binCode ? `<div style="font-size:10px;color:#475569;font-family:monospace;">Bin: ${i.binCode}</div>` : ''}</td><td style="text-align:right; font-weight:700;">${i.qty || 0}</td></tr>`).join('') || '<tr><td colspan="4" style="text-align:center;">Package / Parcel</td></tr>'}
+            ${(delivery.items || []).map((i, idx) => `<tr><td>${idx + 1}</td><td><strong>${i.name || ''}</strong></td><td>${i.warehouseName || '-'}${i.binCode ? `<div style="font-size:10px;color:#334155;font-family:monospace;">Bin: ${i.binCode}</div>` : ''}</td><td style="text-align:right; font-weight:700;">${i.qty || 0}</td></tr>`).join('') || '<tr><td colspan="4" style="text-align:center;">Package / Parcel</td></tr>'}
           </tbody>
         </table>
-        ${delivery.signatureData ? `<div style="margin-top:16px; text-align:right;"><img src="${delivery.signatureData}" style="max-height:60px; display:inline-block;" /><div style="font-size:11px;">Signed by: ${delivery.receiverName || '-'} (${delivery.deliveredAt || ''})</div></div>` : ''}
+        ${delivery.signatureData ? `<div style="margin-top:16px; text-align:right;"><img src="${delivery.signatureData}" style="max-height:60px; display:inline-block;" /><div style="font-size:11px; color:#1e293b;">Signed by: ${delivery.receiverName || '-'} (${delivery.deliveredAt || ''})</div></div>` : ''}
       </div>`;
 
     if (window.JsBarcode) {
