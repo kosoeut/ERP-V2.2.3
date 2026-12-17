@@ -22,7 +22,7 @@ function stripPrintMmk(html) {
   });
 }
 
-// Upgrade faint grey text colors (#94a3b8 / #64748b) in print body/totals to crisp readable #334155
+// Upgrade faint grey text colors (#94a3b8 / #64748b / #475569) in print body/totals to crisp readable #334155
 function normalizePrintMutedColor(html) {
   return String(html || '').replace(/(^|[;\s"'])color\s*:\s*(?:#94a3b8|#64748b|#475569)\b/gi, '$1color:#334155');
 }
@@ -131,7 +131,7 @@ function injectDocPageStyle(pc = {}, isThermal = false) {
       #print-area .print-a4 thead th {
         background: #e2e8f0 !important;
         color: #0f172a !important;
-        border-top: 1px solid #cbd5e1 !important;
+        border-top: 1px solid #94a3b8 !important;
         border-left: none !important;
         border-right: none !important;
         border-bottom: 2px solid ${accent} !important;
@@ -146,13 +146,13 @@ function injectDocPageStyle(pc = {}, isThermal = false) {
         border-top: none !important;
         border-left: none !important;
         border-right: none !important;
-        border-bottom: 1px solid #e2e8f0 !important;
+        border-bottom: 1px solid #cbd5e1 !important;
         padding: 10px 10px !important;
         vertical-align: top;
         line-height: 1.45;
       }
       #print-area .print-a4 tbody tr:last-child td {
-        border-bottom: 1.5px solid #cbd5e1 !important;
+        border-bottom: 1.5px solid #94a3b8 !important;
       }
     }
   `;
@@ -706,9 +706,9 @@ export const Utils = {
 
           ${pc.showSignatures !== false ? `
             <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:32px; margin-top:${sigGapPx}px; text-align:center; font-size:11px; font-weight:600; color:#1e293b; page-break-inside:avoid;">
-              <div style="border-top:1px solid #94a3b8; padding-top:7px;">Prepared By</div>
-              <div style="border-top:1px solid #94a3b8; padding-top:7px;">Approved By</div>
-              <div style="border-top:1px solid #94a3b8; padding-top:7px;">Received / Customer Sign</div>
+              <div style="border-top:1px solid #64748b; padding-top:7px;">Prepared By</div>
+              <div style="border-top:1px solid #64748b; padding-top:7px;">Approved By</div>
+              <div style="border-top:1px solid #64748b; padding-top:7px;">Received / Customer Sign</div>
             </div>` : ''}
 
           ${pc.footerNote ? `<p style="text-align:center; margin-top:22px; font-size:10.5px; color:#334155;">${pc.footerNote}</p>` : ''}
