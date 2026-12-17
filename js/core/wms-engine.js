@@ -105,7 +105,7 @@ export const WMSEngine = {
     const savedLog = await DB.save('wmsLogs', {
       logNo: Utils.genDocNo(prefix),
       date: date || Utils.today(),
-      timestamp: new Date().toISOString(),
+      timestamp: Utils.nowLocal(),
       type,
       warehouseId: String(warehouseId),
       warehouseName: warehouseName || String(warehouseId),
@@ -159,7 +159,7 @@ export const WMSEngine = {
   },
 
   _computeCurrentOpenSets({ whId, purchases = [], sales = [], picklists = [], wmsLogs = [] }) {
-    const lastSeenIso = this._getSeenSnapshot(whId).seenAt || '2000-01-01T00:00:00.000Z';
+    const lastSeenIso = this._getSeenSnapshot(whId).seenAt || '2000-01-01T00:00:00';
 
     const inKeys = (purchases || [])
       .filter(po => String(po.warehouseId) === String(whId))
@@ -222,7 +222,7 @@ export const WMSEngine = {
     ]);
     const cur = this._computeCurrentOpenSets({ whId, purchases, sales, picklists, wmsLogs });
     localStorage.setItem(`wms_seen_snap_${whId}`, JSON.stringify({
-      seenAt: new Date().toISOString(),
+      seenAt: Utils.nowLocal(),
       inKeys: cur.inKeys,
       outKeys: cur.outKeys
     }));
