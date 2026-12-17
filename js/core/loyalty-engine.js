@@ -182,7 +182,7 @@ export const LoyaltyEngine = {
     if (redeem > 0) {
       await DB.save('pointsLedger', {
         date,
-        createdAt: new Date().toISOString(),
+        createdAt: Utils.nowLocal(),
         customerId: cust.id,
         customerName: cust.name,
         memberCode: cust.memberCode,
@@ -198,7 +198,7 @@ export const LoyaltyEngine = {
     if (earn > 0) {
       await DB.save('pointsLedger', {
         date,
-        createdAt: new Date().toISOString(),
+        createdAt: Utils.nowLocal(),
         customerId: cust.id,
         customerName: cust.name,
         memberCode: cust.memberCode,
@@ -256,7 +256,7 @@ export const LoyaltyEngine = {
 
     const entry = await DB.save('pointsLedger', {
       date: Utils.today(),
-      createdAt: new Date().toISOString(),
+      createdAt: Utils.nowLocal(),
       customerId: cust.id,
       customerName: cust.name,
       memberCode: cust.memberCode,
